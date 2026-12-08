@@ -183,6 +183,11 @@ def prix_il_y_a(histo, minutes, actif, t):
 
 def main():
     os.makedirs(os.path.dirname(F_PRIX), exist_ok=True)
+    if os.environ.get("GITHUB_ACTIONS") == "true" and not (os.environ.get("NTFY_TOKEN") and os.environ.get("NTFY_TOPIC")):
+        print("Secrets NTFY_TOKEN / NTFY_TOPIC absents : arrêt.", flush=True)
+        return 1
+    if os.environ.get("GITHUB_EVENT_NAME") == "push":
+        ntfy("Surveillance des prix (re)démarrée : relevé chaque minute.", priorite="default")
     try:
         paliers = json.loads(os.environ.get("PALIERS") or "[]")
     except json.JSONDecodeError:
@@ -191,103 +196,108 @@ def main():
     arme = {p["id"]: True for p in paliers}
     derniere_alerte = {}
     histo = deque()
-    echecs = 0
-    aveugle = False
+    etat = {"echecs": 0, "aveugle": False, "heure": None, "jour": None, "clotures": {}, "signale_b": set()}
     debut = time.time()
-    derniere_heure = None
-    jour_clotures, clotures, signale_b = None, {}, set()
 
     while time.time() - debut < DUREE_MAX_MIN * 60:
         t = time.time()
-        prix = relever()
-
-        # Panne des sources
-        if len(prix) < len(ACTIFS) // 2:
-            echecs += 1
-            if echecs >= 10 and not aveugle:
-                aveugle = True
-                ntfy("Les sources de prix ne répondent plus depuis 10 min : surveillance aveugle.")
-                noter_alerte("panne", "-", "", "sources muettes 10 min")
-        else:
-            if aveugle:
-                ntfy("Les sources de prix répondent de nouveau.", priorite="default")
-            echecs, aveugle = 0, False
-
-        histo.append((t, prix))
-        while histo and histo[0][0] < t - 70 * 60:
-            histo.popleft()
-
-        # Paliers
-        for p in paliers:
-            a, sens, seuil = p["actif"], p["sens"], float(p["prix"])
-            if a not in prix:
-                continue
-            v = prix[a]
-            touche = v <= seuil if sens == "<=" else v >= seuil
-            if touche and arme[p["id"]]:
-                arme[p["id"]] = False
-                texte = p.get("texte", "")
-                ntfy(f"PALIER {p['id']} : {a} = {fmt(v)} $ ({sens} {fmt(seuil)} $). {texte}",
-                     priorite=p.get("priorite", "urgent"))
-                noter_alerte("palier", a, fmt(v), p["id"])
-                pousser(f"Alerte palier {p['id']}")
-            elif not touche and not arme[p["id"]]:
-                marge = seuil * MARGE_REARMEMENT
-                if (sens == "<=" and v > seuil + marge) or (sens == ">=" and v < seuil - marge):
-                    arme[p["id"]] = True
-
-        # Candidat B du fil Trading : prix <= 80 % de la clôture de la veille (sans alerte téléphone)
-        jour = maintenant().strftime("%Y-%m-%d")
-        if jour != jour_clotures:
-            jour_clotures, clotures, signale_b = jour, clotures_veille(), set()
-        for a, c in clotures.items():
-            if a in prix and a not in signale_b and prix[a] <= 0.8 * c:
-                signale_b.add(a)
-                noter_alerte("trading_b", a, fmt(prix[a]), f"{a} <= 80 % de la cloture de la veille ({fmt(c)} $)")
-                pousser(f"Info trading B {a}")
-
-        # Volatilité anormale
-        nouvelles = []
-        for a in ACTIFS:
-            if a not in prix:
-                continue
-            v = prix[a]
-            if a in ("USDC", "USDT"):
-                ecart = (v - 1) * 100
-                if abs(ecart) >= ECART_STABLE:
-                    nouvelles.append((a, "decrochage", f"{a} à {v:.4f} $ ({ecart:+.2f} % du dollar)", v))
-                continue
-            for minutes, seuils in ((60, SEUIL_1H), (15, SEUIL_15M)):
-                ancien = prix_il_y_a(histo, minutes, a, t)
-                if not ancien:
-                    continue
-                var = (v / ancien - 1) * 100
-                if abs(var) >= seuils[a]:
-                    nouvelles.append((a, "volatilite",
-                                      f"{a} {var:+.1f} % en {minutes} min ({fmt(ancien)} -> {fmt(v)} $)", v))
-                    break
-        for a, genre, texte, v in nouvelles:
-            cle = (a, genre)
-            if t - derniere_alerte.get(cle, 0) < PAUSE_ALERTE_MIN * 60:
-                continue
-            derniere_alerte[cle] = t
-            ntfy("Mouvement anormal : " + texte)
-            noter_alerte(genre, a, fmt(v), texte)
-            pousser(f"Alerte {genre} {a}")
-
-        # Relevé horaire
-        heure = maintenant().strftime("%Y-%m-%d %H:00")
-        if heure != derniere_heure and prix:
-            derniere_heure = heure
-            ajouter_ligne(F_PRIX, ["horodatage_utc"] + ACTIFS,
-                          [heure] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
-            pousser(f"Prix {heure}")
-
-        print(maintenant().strftime("%H:%M"), " ".join(f"{a}={fmt(prix[a])}" for a in ACTIFS if a in prix),
-              flush=True)
+        try:
+            tour(t, paliers, arme, derniere_alerte, histo, etat)
+        except Exception as e:
+            print("Erreur dans un tour :", e, flush=True)
         if os.environ.get("UNE_FOIS"):
             break
         time.sleep(max(1, INTERVALLE_S - (time.time() - t)))
+    return 0
+
+
+def tour(t, paliers, arme, derniere_alerte, histo, etat):
+    prix = relever()
+
+    # Panne des sources
+    if len(prix) < len(ACTIFS) // 2:
+        etat["echecs"] += 1
+        if etat["echecs"] >= 10 and not etat["aveugle"]:
+            etat["aveugle"] = True
+            ntfy("Les sources de prix ne répondent plus depuis 10 min : surveillance aveugle.")
+            noter_alerte("panne", "-", "", "sources muettes 10 min")
+    else:
+        if etat["aveugle"]:
+            ntfy("Les sources de prix répondent de nouveau.", priorite="default")
+        etat["echecs"], etat["aveugle"] = 0, False
+
+    histo.append((t, prix))
+    while histo and histo[0][0] < t - 70 * 60:
+        histo.popleft()
+
+    # Paliers
+    for p in paliers:
+        a, sens, seuil = p["actif"], p["sens"], float(p["prix"])
+        if a not in prix:
+            continue
+        v = prix[a]
+        touche = v <= seuil if sens == "<=" else v >= seuil
+        if touche and arme[p["id"]]:
+            arme[p["id"]] = False
+            texte = p.get("texte", "")
+            ntfy(f"PALIER {p['id']} : {a} = {fmt(v)} $ ({sens} {fmt(seuil)} $). {texte}",
+                 priorite=p.get("priorite", "urgent"))
+            noter_alerte("palier", a, fmt(v), p["id"])
+            pousser(f"Alerte palier {p['id']}")
+        elif not touche and not arme[p["id"]]:
+            marge = seuil * MARGE_REARMEMENT
+            if (sens == "<=" and v > seuil + marge) or (sens == ">=" and v < seuil - marge):
+                arme[p["id"]] = True
+
+    # Candidat B du fil Trading : prix <= 80 % de la clôture de la veille (sans alerte téléphone)
+    jour = maintenant().strftime("%Y-%m-%d")
+    if jour != etat["jour"]:
+        etat["jour"], etat["clotures"], etat["signale_b"] = jour, clotures_veille(), set()
+    for a, c in etat["clotures"].items():
+        if a in prix and a not in etat["signale_b"] and prix[a] <= 0.8 * c:
+            etat["signale_b"].add(a)
+            noter_alerte("trading_b", a, fmt(prix[a]), f"{a} <= 80 % de la cloture de la veille ({fmt(c)} $)")
+            pousser(f"Info trading B {a}")
+
+    # Volatilité anormale
+    nouvelles = []
+    for a in ACTIFS:
+        if a not in prix:
+            continue
+        v = prix[a]
+        if a in ("USDC", "USDT"):
+            ecart = (v - 1) * 100
+            if abs(ecart) >= ECART_STABLE:
+                nouvelles.append((a, "decrochage", f"{a} à {v:.4f} $ ({ecart:+.2f} % du dollar)", v))
+            continue
+        for minutes, seuils in ((60, SEUIL_1H), (15, SEUIL_15M)):
+            ancien = prix_il_y_a(histo, minutes, a, t)
+            if not ancien:
+                continue
+            var = (v / ancien - 1) * 100
+            if abs(var) >= seuils[a]:
+                nouvelles.append((a, "volatilite",
+                                  f"{a} {var:+.1f} % en {minutes} min ({fmt(ancien)} -> {fmt(v)} $)", v))
+                break
+    for a, genre, texte, v in nouvelles:
+        cle = (a, genre)
+        if t - derniere_alerte.get(cle, 0) < PAUSE_ALERTE_MIN * 60:
+            continue
+        derniere_alerte[cle] = t
+        ntfy("Mouvement anormal : " + texte)
+        noter_alerte(genre, a, fmt(v), texte)
+        pousser(f"Alerte {genre} {a}")
+
+    # Relevé horaire
+    heure = maintenant().strftime("%Y-%m-%d %H:00")
+    if heure != etat["heure"] and prix:
+        etat["heure"] = heure
+        ajouter_ligne(F_PRIX, ["horodatage_utc"] + ACTIFS,
+                      [heure] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
+        pousser(f"Prix {heure}")
+
+    print(maintenant().strftime("%H:%M"), " ".join(f"{a}={fmt(prix[a])}" for a in ACTIFS if a in prix),
+          flush=True)
 
 
 if __name__ == "__main__":

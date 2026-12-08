@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "17 * * * *"   # filet de sécurité : relance si la chaîne s'est arrêtée
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["surveiller.py", ".github/workflows/**"]
 
 concurrency:
   group: surveillance
@@ -31,8 +34,9 @@ jobs:
           git config user.name "surveillance-prix"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           python surveiller.py
+        # sans les Secrets, le script s'arrête en erreur et la chaîne ne repart pas
       - name: Passer le relais au tour suivant
-        if: always()
+        if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
