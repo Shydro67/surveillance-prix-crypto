@@ -47,6 +47,7 @@ PAUSE_ALERTE_MIN = 60  # pas deux alertes du même genre sur le même actif en m
 MARGE_REARMEMENT = 0.005  # un palier se réarme quand le prix repasse 0,5 % de l'autre côté
 
 INTERVALLE_S = 60
+DERNIER_JLP = None
 DUREE_MAX_MIN = int(os.environ.get("DUREE_MAX_MIN", "340"))
 ICI = os.path.dirname(os.path.abspath(__file__))
 F_PRIX = os.path.join(ICI, "donnees", "prix_horaires.csv")
@@ -81,6 +82,20 @@ def relever():
         prix["JLP"] = float(d[JLP_MINT]["usdPrice"])
     except Exception as e:
         print("Jupiter en panne :", e, flush=True)
+    # Contrôle croisé : un prix Jupiter aberrant (relevé isolé faux) est écarté
+    global DERNIER_JLP
+    if "JLP" in prix and DERNIER_JLP and abs(prix["JLP"] / DERNIER_JLP - 1) > 0.02:
+        try:
+            cg = float(get_json("https://api.coingecko.com/api/v3/simple/price?ids="
+                                + COINGECKO["JLP"] + "&vs_currencies=usd")[COINGECKO["JLP"]]["usd"])
+            if abs(prix["JLP"] / cg - 1) > 0.02:
+                print("JLP Jupiter écarté (désaccord avec CoinGecko)", flush=True)
+                del prix["JLP"]
+        except Exception as e:
+            print("Contrôle JLP impossible, relevé écarté :", e, flush=True)
+            del prix["JLP"]
+    if "JLP" in prix:
+        DERNIER_JLP = prix["JLP"]
     manquants = [a for a in COINGECKO if a not in prix]
     if manquants:
         try:
@@ -237,7 +252,10 @@ def tour(t, paliers, arme, derniere_alerte, histo, etat):
             continue
         v = prix[a]
         touche = v <= seuil if sens == "<=" else v >= seuil
-        if touche and arme[p["id"]]:
+        vu = etat.setdefault("vu", {})
+        confirme = touche and vu.get(p["id"], False)  # 2 relevés de suite
+        vu[p["id"]] = touche
+        if confirme and arme[p["id"]]:
             arme[p["id"]] = False
             texte = p.get("texte", "")
             ntfy(f"PALIER {p['id']} : {a} = {fmt(v)} $ ({sens} {fmt(seuil)} $). {texte}",
@@ -279,8 +297,12 @@ def tour(t, paliers, arme, derniere_alerte, histo, etat):
                 nouvelles.append((a, "volatilite",
                                   f"{a} {var:+.1f} % en {minutes} min ({fmt(ancien)} -> {fmt(v)} $)", v))
                 break
+    avant = etat.get("anormaux", set())
+    etat["anormaux"] = {(a, g) for a, g, _, _ in nouvelles}
     for a, genre, texte, v in nouvelles:
         cle = (a, genre)
+        if cle not in avant:  # attendre un 2e relevé de suite
+            continue
         if t - derniere_alerte.get(cle, 0) < PAUSE_ALERTE_MIN * 60:
             continue
         derniere_alerte[cle] = t
