@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Surveillance des prix crypto, sans IA.
+"""Surveillance des prix crypto, sans IA (relevé chaque minute).
 
 Toutes les minutes : relève les prix, alerte sur le téléphone (ntfy) si un palier
 est touché ou si un prix bouge anormalement vite.
