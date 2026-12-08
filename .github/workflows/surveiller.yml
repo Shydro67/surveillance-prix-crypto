@@ -1,0 +1,42 @@
+name: Surveillance des prix
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # filet de sécurité : relance si la chaîne s'est arrêtée
+  workflow_dispatch:
+
+concurrency:
+  group: surveillance
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  surveiller:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Relever les prix toutes les minutes (environ 5 h 40)
+        env:
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          PALIERS: ${{ secrets.PALIERS }}
+        run: |
+          git config user.name "surveillance-prix"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python surveiller.py
+      - name: Passer le relais au tour suivant
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -s -X POST -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/surveiller.yml/dispatches" \
+            -d '{"ref":"${{ github.ref_name }}"}'

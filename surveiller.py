@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Surveillance des prix crypto, sans IA.
+
+Toutes les minutes : relève les prix, alerte sur le téléphone (ntfy) si un palier
+est touché ou si un prix bouge anormalement vite.
+Toutes les heures : note les prix dans donnees/prix_horaires.csv et pousse le dépôt.
+
+Réglages secrets (GitHub Secrets, jamais dans ce fichier) :
+  NTFY_TOKEN  jeton ntfy
+  NTFY_TOPIC  nom du canal ntfy
+  PALIERS     liste JSON des paliers, par ex.
+              [{"id":"P1","actif":"JLP","sens":"<=","prix":3.05,"texte":"..."}]
+"""
+import csv
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from collections import deque
+from datetime import datetime, timezone
+
+ACTIFS = ["BTC", "ETH", "SOL", "BNB", "XRP", "HYPE", "JUP", "JLP", "USDC", "USDT"]
+
+# Paires Kraken : nom demandé -> noms possibles dans la réponse
+KRAKEN = {
+    "BTC": ("XBTUSD", ["XXBTZUSD", "XBTUSD"]),
+    "ETH": ("ETHUSD", ["XETHZUSD", "ETHUSD"]),
+    "SOL": ("SOLUSD", ["SOLUSD"]),
+    "BNB": ("BNBUSD", ["BNBUSD"]),
+    "XRP": ("XRPUSD", ["XXRPZUSD", "XRPUSD"]),
+    "HYPE": ("HYPEUSD", ["HYPEUSD"]),
+    "JUP": ("JUPUSD", ["JUPUSD"]),
+    "USDC": ("USDCUSD", ["USDCUSD"]),
+    "USDT": ("USDTZUSD", ["USDTZUSD", "USDTUSD"]),
+}
+JLP_MINT = "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4"
+COINGECKO = {"JLP": "jupiter-perpetuals-liquidity-provider-token", "BNB": "binancecoin",
+             "HYPE": "hyperliquid", "JUP": "jupiter-exchange-solana"}
+
+# Volatilité anormale : variation en % sur 1 h et sur 15 min
+SEUIL_1H = {"BTC": 4, "ETH": 5, "SOL": 6, "BNB": 5, "XRP": 6, "HYPE": 7, "JUP": 8, "JLP": 3}
+SEUIL_15M = {k: round(v * 0.6, 1) for k, v in SEUIL_1H.items()}
+ECART_STABLE = 0.5  # % d'écart à 1 $ pour USDC / USDT
+PAUSE_ALERTE_MIN = 60  # pas deux alertes du même genre sur le même actif en moins d'1 h
+MARGE_REARMEMENT = 0.005  # un palier se réarme quand le prix repasse 0,5 % de l'autre côté
+
+INTERVALLE_S = 60
+DUREE_MAX_MIN = int(os.environ.get("DUREE_MAX_MIN", "340"))
+ICI = os.path.dirname(os.path.abspath(__file__))
+F_PRIX = os.path.join(ICI, "donnees", "prix_horaires.csv")
+F_ALERTES = os.path.join(ICI, "donnees", "alertes.csv")
+
+
+def maintenant():
+    return datetime.now(timezone.utc)
+
+
+def get_json(url, timeout=15):
+    req = urllib.request.Request(url, headers={"User-Agent": "surveillance-prix/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def relever():
+    prix = {}
+    try:
+        pairs = ",".join(p for p, _ in KRAKEN.values())
+        d = get_json(f"https://api.kraken.com/0/public/Ticker?pair={pairs}")
+        res = d.get("result", {})
+        for actif, (_, noms) in KRAKEN.items():
+            for n in noms:
+                if n in res:
+                    prix[actif] = float(res[n]["c"][0])
+                    break
+    except Exception as e:
+        print("Kraken en panne :", e, flush=True)
+    try:
+        d = get_json(f"https://lite-api.jup.ag/price/v3?ids={JLP_MINT}")
+        prix["JLP"] = float(d[JLP_MINT]["usdPrice"])
+    except Exception as e:
+        print("Jupiter en panne :", e, flush=True)
+    manquants = [a for a in COINGECKO if a not in prix]
+    if manquants:
+        try:
+            ids = ",".join(COINGECKO[a] for a in manquants)
+            d = get_json(f"https://api.coingecko.com/api/v3/simple/price?ids={ids}&vs_currencies=usd")
+            for a in manquants:
+                if COINGECKO[a] in d:
+                    prix[a] = float(d[COINGECKO[a]]["usd"])
+        except Exception as e:
+            print("CoinGecko en panne :", e, flush=True)
+    return prix
+
+
+def clotures_veille():
+    """Clôture de la veille (journée UTC) sur Kraken, pour le candidat B du fil Trading."""
+    out = {}
+    hier = int(time.time() // 86400 - 1) * 86400
+    for actif, (paire, _) in KRAKEN.items():
+        if actif in ("USDC", "USDT"):
+            continue
+        try:
+            d = get_json(f"https://api.kraken.com/0/public/OHLC?pair={paire}&interval=1440&since={hier - 86400}")
+            for k, v in d.get("result", {}).items():
+                if k != "last":
+                    for bougie in v:
+                        if int(bougie[0]) == hier:
+                            out[actif] = float(bougie[4])
+        except Exception as e:
+            print("Clôture veille en échec :", actif, e, flush=True)
+        time.sleep(1)
+    return out
+
+
+def ntfy(message, priorite="high", titre="Argent - Prix crypto"):
+    jeton, canal = os.environ.get("NTFY_TOKEN"), os.environ.get("NTFY_TOPIC")
+    print("Alerte envoyée (texte non affiché : le journal est public).", flush=True)
+    if not jeton or not canal:
+        print("(ntfy non configuré)", flush=True)
+        return
+    req = urllib.request.Request(
+        f"https://ntfy.sh/{canal}", data=message.encode(), method="POST",
+        headers={"Authorization": f"Bearer {jeton}", "Title": titre, "Priority": priorite})
+    for _ in range(3):
+        try:
+            urllib.request.urlopen(req, timeout=15).read()
+            return
+        except Exception as e:
+            print("ntfy en échec :", e, flush=True)
+            time.sleep(5)
+
+
+def ajouter_ligne(fichier, entete, ligne):
+    neuf = not os.path.exists(fichier)
+    with open(fichier, "a", newline="") as f:
+        w = csv.writer(f)
+        if neuf:
+            w.writerow(entete)
+        w.writerow(ligne)
+
+
+def noter_alerte(genre, actif, prix, detail):
+    ajouter_ligne(F_ALERTES, ["horodatage_utc", "genre", "actif", "prix", "detail"],
+                  [maintenant().strftime("%Y-%m-%d %H:%M"), genre, actif, prix, detail])
+
+
+def pousser(message):
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    try:
+        subprocess.run(["git", "add", "donnees"], cwd=ICI, check=True)
+        if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ICI).returncode == 0:
+            return
+        subprocess.run(["git", "commit", "-q", "-m", message], cwd=ICI, check=True)
+        for _ in range(3):
+            subprocess.run(["git", "pull", "-q", "--rebase"], cwd=ICI)
+            if subprocess.run(["git", "push", "-q"], cwd=ICI).returncode == 0:
+                return
+            time.sleep(10)
+    except Exception as e:
+        print("git en échec :", e, flush=True)
+
+
+def fmt(p):
+    return f"{p:.4f}".rstrip("0").rstrip(".") if p < 10 else f"{p:.2f}"
+
+
+def prix_il_y_a(histo, minutes, actif, t):
+    """Prix le plus proche d'il y a `minutes` (au moins 80 % de la durée écoulée)."""
+    cible = t - minutes * 60
+    meilleur = None
+    for ts, pr in histo:
+        if ts > t - minutes * 60 * 0.8:
+            break
+        if actif in pr:
+            meilleur = (ts, pr[actif])
+            if ts >= cible:
+                break
+    return meilleur[1] if meilleur else None
+
+
+def main():
+    os.makedirs(os.path.dirname(F_PRIX), exist_ok=True)
+    try:
+        paliers = json.loads(os.environ.get("PALIERS") or "[]")
+    except json.JSONDecodeError:
+        paliers = []
+        ntfy("Le réglage PALIERS est illisible : les paliers ne sont pas surveillés.")
+    arme = {p["id"]: True for p in paliers}
+    derniere_alerte = {}
+    histo = deque()
+    echecs = 0
+    aveugle = False
+    debut = time.time()
+    derniere_heure = None
+    jour_clotures, clotures, signale_b = None, {}, set()
+
+    while time.time() - debut < DUREE_MAX_MIN * 60:
+        t = time.time()
+        prix = relever()
+
+        # Panne des sources
+        if len(prix) < len(ACTIFS) // 2:
+            echecs += 1
+            if echecs >= 10 and not aveugle:
+                aveugle = True
+                ntfy("Les sources de prix ne répondent plus depuis 10 min : surveillance aveugle.")
+                noter_alerte("panne", "-", "", "sources muettes 10 min")
+        else:
+            if aveugle:
+                ntfy("Les sources de prix répondent de nouveau.", priorite="default")
+            echecs, aveugle = 0, False
+
+        histo.append((t, prix))
+        while histo and histo[0][0] < t - 70 * 60:
+            histo.popleft()
+
+        # Paliers
+        for p in paliers:
+            a, sens, seuil = p["actif"], p["sens"], float(p["prix"])
+            if a not in prix:
+                continue
+            v = prix[a]
+            touche = v <= seuil if sens == "<=" else v >= seuil
+            if touche and arme[p["id"]]:
+                arme[p["id"]] = False
+                texte = p.get("texte", "")
+                ntfy(f"PALIER {p['id']} : {a} = {fmt(v)} $ ({sens} {fmt(seuil)} $). {texte}",
+                     priorite=p.get("priorite", "urgent"))
+                noter_alerte("palier", a, fmt(v), p["id"])
+                pousser(f"Alerte palier {p['id']}")
+            elif not touche and not arme[p["id"]]:
+                marge = seuil * MARGE_REARMEMENT
+                if (sens == "<=" and v > seuil + marge) or (sens == ">=" and v < seuil - marge):
+                    arme[p["id"]] = True
+
+        # Candidat B du fil Trading : prix <= 80 % de la clôture de la veille (sans alerte téléphone)
+        jour = maintenant().strftime("%Y-%m-%d")
+        if jour != jour_clotures:
+            jour_clotures, clotures, signale_b = jour, clotures_veille(), set()
+        for a, c in clotures.items():
+            if a in prix and a not in signale_b and prix[a] <= 0.8 * c:
+                signale_b.add(a)
+                noter_alerte("trading_b", a, fmt(prix[a]), f"{a} <= 80 % de la cloture de la veille ({fmt(c)} $)")
+                pousser(f"Info trading B {a}")
+
+        # Volatilité anormale
+        nouvelles = []
+        for a in ACTIFS:
+            if a not in prix:
+                continue
+            v = prix[a]
+            if a in ("USDC", "USDT"):
+                ecart = (v - 1) * 100
+                if abs(ecart) >= ECART_STABLE:
+                    nouvelles.append((a, "decrochage", f"{a} à {v:.4f} $ ({ecart:+.2f} % du dollar)", v))
+                continue
+            for minutes, seuils in ((60, SEUIL_1H), (15, SEUIL_15M)):
+                ancien = prix_il_y_a(histo, minutes, a, t)
+                if not ancien:
+                    continue
+                var = (v / ancien - 1) * 100
+                if abs(var) >= seuils[a]:
+                    nouvelles.append((a, "volatilite",
+                                      f"{a} {var:+.1f} % en {minutes} min ({fmt(ancien)} -> {fmt(v)} $)", v))
+                    break
+        for a, genre, texte, v in nouvelles:
+            cle = (a, genre)
+            if t - derniere_alerte.get(cle, 0) < PAUSE_ALERTE_MIN * 60:
+                continue
+            derniere_alerte[cle] = t
+            ntfy("Mouvement anormal : " + texte)
+            noter_alerte(genre, a, fmt(v), texte)
+            pousser(f"Alerte {genre} {a}")
+
+        # Relevé horaire
+        heure = maintenant().strftime("%Y-%m-%d %H:00")
+        if heure != derniere_heure and prix:
+            derniere_heure = heure
+            ajouter_ligne(F_PRIX, ["horodatage_utc"] + ACTIFS,
+                          [heure] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
+            pousser(f"Prix {heure}")
+
+        print(maintenant().strftime("%H:%M"), " ".join(f"{a}={fmt(prix[a])}" for a in ACTIFS if a in prix),
+              flush=True)
+        if os.environ.get("UNE_FOIS"):
+            break
+        time.sleep(max(1, INTERVALLE_S - (time.time() - t)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
