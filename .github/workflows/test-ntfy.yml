@@ -1,4 +1,4 @@
-name: Test ntfy (temporaire)
+name: Test ntfy (temporaire, 2)
 on:
   push:
     branches: [main]
