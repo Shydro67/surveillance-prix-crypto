@@ -15,6 +15,8 @@ concurrency:
 permissions:
   contents: write
   actions: write
+  issues: write          # commentaire de réveil sur la boîte aux lettres
+  pull-requests: write
 
 jobs:
   surveiller:
@@ -30,6 +32,8 @@ jobs:
           NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           PALIERS: ${{ secrets.PALIERS }}
+          GITHUB_TOKEN: ${{ github.token }}
+          BOITE_PR: "1"          # pull request « Boîte aux lettres — Prix crypto »
         run: |
           git config user.name "surveillance-prix"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

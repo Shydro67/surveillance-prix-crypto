@@ -52,6 +52,8 @@ DUREE_MAX_MIN = int(os.environ.get("DUREE_MAX_MIN", "340"))
 ICI = os.path.dirname(os.path.abspath(__file__))
 F_PRIX = os.path.join(ICI, "donnees", "prix_horaires.csv")
 F_ALERTES = os.path.join(ICI, "donnees", "alertes.csv")
+F_RELAIS = os.path.join(ICI, "donnees", "etat_relais.json")
+RELAIS_MAX_MIN = 30  # mémoire reprise si le tour précédent s'est arrêté il y a moins de 30 min
 
 
 def maintenant():
@@ -159,6 +161,59 @@ def ajouter_ligne(fichier, entete, ligne):
 def noter_alerte(genre, actif, prix, detail):
     ajouter_ligne(F_ALERTES, ["horodatage_utc", "genre", "actif", "prix", "detail"],
                   [maintenant().strftime("%Y-%m-%d %H:%M"), genre, actif, prix, detail])
+    reveiller(f"Nouvelle alerte : {genre} {actif} (voir donnees/alertes.csv)")
+
+
+def reveiller(texte):
+    """Commentaire sur la boîte aux lettres (pull request) : réveille le fil Claude abonné."""
+    jeton, depot, pr = (os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY"),
+                        os.environ.get("BOITE_PR"))
+    if not (jeton and depot and pr):
+        return
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{depot}/issues/{pr}/comments",
+            data=json.dumps({"body": texte}).encode(), method="POST",
+            headers={"Authorization": f"Bearer {jeton}", "Accept": "application/vnd.github+json"})
+        urllib.request.urlopen(req, timeout=15).read()
+    except Exception as e:
+        print("Réveil en échec :", e, flush=True)
+
+
+def sauver_relais(etat, arme, derniere_alerte, histo):
+    """Mémoire transmise au tour suivant, pour ne pas repartir à zéro toutes les 5 h 40."""
+    try:
+        with open(F_RELAIS, "w") as f:
+            json.dump({"t": time.time(), "histo": list(histo), "arme": arme,
+                       "vu": etat.get("vu", {}), "anormaux": [list(x) for x in etat.get("anormaux", set())],
+                       "derniere_alerte": {f"{a}|{g}": t for (a, g), t in derniere_alerte.items()},
+                       "jour": etat["jour"], "clotures": etat["clotures"],
+                       "signale_b": sorted(etat["signale_b"]), "heure": etat["heure"]}, f)
+    except Exception as e:
+        print("Mémoire non sauvée :", e, flush=True)
+
+
+def reprendre_relais(etat, arme, derniere_alerte, histo):
+    try:
+        with open(F_RELAIS) as f:
+            r = json.load(f)
+    except (FileNotFoundError, ValueError):
+        return
+    if time.time() - r.get("t", 0) > RELAIS_MAX_MIN * 60:
+        return
+    for ts, pr in r.get("histo", []):
+        histo.append((ts, pr))
+    for k, v in r.get("arme", {}).items():
+        if k in arme:
+            arme[k] = v
+    etat["vu"] = r.get("vu", {})
+    etat["anormaux"] = {tuple(x) for x in r.get("anormaux", [])}
+    for k, t in r.get("derniere_alerte", {}).items():
+        a, g = k.split("|", 1)
+        derniere_alerte[(a, g)] = t
+    etat.update(jour=r.get("jour"), clotures=r.get("clotures", {}), heure=r.get("heure"),
+                signale_b=set(r.get("signale_b", [])))
+    print(f"Mémoire du tour précédent reprise ({len(histo)} relevés).", flush=True)
 
 
 def pousser(message):
@@ -212,6 +267,7 @@ def main():
     derniere_alerte = {}
     histo = deque()
     etat = {"echecs": 0, "aveugle": False, "heure": None, "jour": None, "clotures": {}, "signale_b": set()}
+    reprendre_relais(etat, arme, derniere_alerte, histo)
     debut = time.time()
 
     while time.time() - debut < DUREE_MAX_MIN * 60:
@@ -223,6 +279,8 @@ def main():
         if os.environ.get("UNE_FOIS"):
             break
         time.sleep(max(1, INTERVALLE_S - (time.time() - t)))
+    sauver_relais(etat, arme, derniere_alerte, histo)
+    pousser("Mémoire pour le tour suivant")
     return 0
 
 
