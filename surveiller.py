@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections import deque
 from datetime import datetime, timezone
@@ -140,13 +141,47 @@ def ntfy(message, priorite="high", titre="Argent - Prix crypto"):
     req = urllib.request.Request(
         f"https://ntfy.sh/{canal}", data=message.encode(), method="POST",
         headers={"Authorization": f"Bearer {jeton}", "Title": titre, "Priority": priorite})
+    erreur = None
     for _ in range(3):
         try:
             urllib.request.urlopen(req, timeout=15).read()
             return
         except Exception as e:
+            erreur = e
             print("ntfy en échec :", e, flush=True)
             time.sleep(5)
+    signaler_ntfy(f"Envoi ntfy en échec après 3 essais ({erreur}). Message non reçu sur le téléphone.")
+
+
+DERNIER_SIGNAL_NTFY = 0
+
+
+def signaler_ntfy(texte):
+    """ntfy ne marche plus : réveille Claude (boîte aux lettres), au plus une fois par heure."""
+    global DERNIER_SIGNAL_NTFY
+    if time.time() - DERNIER_SIGNAL_NTFY < 3600:
+        return
+    DERNIER_SIGNAL_NTFY = time.time()
+    reveiller("Problème ntfy : " + texte)
+
+
+def verifier_jeton_ntfy():
+    """Vérifie le jeton sans envoyer de notification (au démarrage de chaque tour)."""
+    jeton = os.environ.get("NTFY_TOKEN")
+    if not jeton:
+        return
+    req = urllib.request.Request("https://ntfy.sh/v1/account",
+                                 headers={"Authorization": f"Bearer {jeton}"})
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+        print("Jeton ntfy valide.", flush=True)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            signaler_ntfy(f"le jeton est refusé par ntfy (code {e.code}) : les alertes n'arrivent plus.")
+        else:
+            print("Contrôle du jeton ntfy impossible :", e, flush=True)
+    except Exception as e:
+        print("Contrôle du jeton ntfy impossible :", e, flush=True)
 
 
 def ajouter_ligne(fichier, entete, ligne):
@@ -256,6 +291,7 @@ def main():
     if os.environ.get("GITHUB_ACTIONS") == "true" and not (os.environ.get("NTFY_TOKEN") and os.environ.get("NTFY_TOPIC")):
         print("Secrets NTFY_TOKEN / NTFY_TOPIC absents : arrêt.", flush=True)
         return 1
+    verifier_jeton_ntfy()
     if os.environ.get("GITHUB_EVENT_NAME") == "push":
         ntfy("Surveillance des prix (re)démarrée : relevé chaque minute.", priorite="default")
     try:
