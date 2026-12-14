@@ -4,6 +4,7 @@
 Toutes les minutes : relève les prix, alerte sur le téléphone (ntfy) si un palier
 est touché ou si un prix bouge anormalement vite.
 Toutes les heures : note les prix dans donnees/prix_horaires.csv et pousse le dépôt.
+Toutes les minutes aussi : archive des prix dans donnees/minutes/AAAA-MM-JJ.csv (un fichier par jour UTC).
 
 Réglages secrets (GitHub Secrets, jamais dans ce fichier) :
   NTFY_TOKEN  jeton ntfy
@@ -56,6 +57,7 @@ DUREE_MAX_MIN = int(os.environ.get("DUREE_MAX_MIN", "340"))
 ICI = os.path.dirname(os.path.abspath(__file__))
 F_PRIX = os.path.join(ICI, "donnees", "prix_horaires.csv")
 F_ALERTES = os.path.join(ICI, "donnees", "alertes.csv")
+D_MINUTES = os.path.join(ICI, "donnees", "minutes")  # archive : un fichier par jour UTC (AAAA-MM-JJ.csv)
 F_RELAIS = os.path.join(ICI, "donnees", "etat_relais.json")
 RELAIS_MAX_MIN = 30  # mémoire reprise si le tour précédent s'est arrêté il y a moins de 30 min
 
@@ -408,6 +410,14 @@ def tour(t, paliers, arme, derniere_alerte, histo, etat):
         ntfy("Mouvement anormal : " + texte)
         noter_alerte(genre, a, fmt(v), texte)
         pousser(f"Alerte {genre} {a}")
+
+    # Archive à la minute (ajoutée le 14/12/2026) : plus hauts et plus bas exacts, prix à la minute pour
+    # la comptabilité. Enregistrée avec le relevé horaire (pas de poussée en plus).
+    if prix:
+        m = maintenant()
+        os.makedirs(D_MINUTES, exist_ok=True)
+        ajouter_ligne(os.path.join(D_MINUTES, m.strftime("%Y-%m-%d") + ".csv"), ["horodatage_utc"] + ACTIFS,
+                      [m.strftime("%Y-%m-%d %H:%M")] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
 
     # Relevé horaire
     heure = maintenant().strftime("%Y-%m-%d %H:00")
