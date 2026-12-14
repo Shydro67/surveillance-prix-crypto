@@ -43,6 +43,9 @@ COINGECKO = {"JLP": "jupiter-perpetuals-liquidity-provider-token", "BNB": "binan
 # Volatilité anormale : variation en % sur 1 h et sur 15 min
 SEUIL_1H = {"BTC": 4, "ETH": 5, "SOL": 6, "BNB": 5, "XRP": 6, "HYPE": 7, "JUP": 8, "JLP": 3}
 SEUIL_15M = {k: round(v * 0.6, 1) for k, v in SEUIL_1H.items()}
+# Baisse rapide sur 4 h (ajoutée le 14/12) : une chute de -9 % en 8 h a déjà eu lieu.
+SEUIL_4H = {"JLP": 4}
+HISTO_MIN = 250  # minutes de prix gardées en mémoire (4 h + marge)
 ECART_STABLE = 0.5  # % d'écart à 1 $ pour USDC / USDT
 PAUSE_ALERTE_MIN = 60  # pas deux alertes du même genre sur le même actif en moins d'1 h
 MARGE_REARMEMENT = 0.005  # un palier se réarme quand le prix repasse 0,5 % de l'autre côté
@@ -336,7 +339,7 @@ def tour(t, paliers, arme, derniere_alerte, histo, etat):
         etat["echecs"], etat["aveugle"] = 0, False
 
     histo.append((t, prix))
-    while histo and histo[0][0] < t - 70 * 60:
+    while histo and histo[0][0] < t - HISTO_MIN * 60:
         histo.popleft()
 
     # Paliers
@@ -382,7 +385,9 @@ def tour(t, paliers, arme, derniere_alerte, histo, etat):
             if abs(ecart) >= ECART_STABLE:
                 nouvelles.append((a, "decrochage", f"{a} à {v:.4f} $ ({ecart:+.2f} % du dollar)", v))
             continue
-        for minutes, seuils in ((60, SEUIL_1H), (15, SEUIL_15M)):
+        for minutes, seuils in ((240, SEUIL_4H), (60, SEUIL_1H), (15, SEUIL_15M)):
+            if a not in seuils:
+                continue
             ancien = prix_il_y_a(histo, minutes, a, t)
             if not ancien:
                 continue
