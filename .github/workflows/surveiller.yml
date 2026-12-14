@@ -31,7 +31,7 @@ jobs:
         env:
           NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-          PALIERS: ${{ secrets.PALIERS }}
+          # PALIERS: ${{ secrets.PALIERS }}   # paliers désactivés le 15/12/2026 ; décommenter pour les réactiver
           GITHUB_TOKEN: ${{ github.token }}
           BOITE_PR: "1"          # pull request « Boîte aux lettres — Prix crypto »
         run: |

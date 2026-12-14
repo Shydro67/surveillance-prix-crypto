@@ -45,7 +45,7 @@ COINGECKO = {"JLP": "jupiter-perpetuals-liquidity-provider-token", "BNB": "binan
 SEUIL_1H = {"BTC": 4, "ETH": 5, "SOL": 6, "BNB": 5, "XRP": 6, "HYPE": 7, "JUP": 8, "JLP": 3}
 SEUIL_15M = {k: round(v * 0.6, 1) for k, v in SEUIL_1H.items()}
 # Baisse rapide sur 4 h (ajoutée le 14/12) : une chute de -9 % en 8 h a déjà eu lieu.
-SEUIL_4H = {"JLP": 4}
+SEUIL_4H = {}  # désactivée le 15/12/2026 (plus de position concernée) ; remettre {"JLP": 4} au besoin
 HISTO_MIN = 250  # minutes de prix gardées en mémoire (4 h + marge)
 ECART_STABLE = 0.5  # % d'écart à 1 $ pour USDC / USDT
 PAUSE_ALERTE_MIN = 60  # pas deux alertes du même genre sur le même actif en moins d'1 h
