@@ -37,6 +37,8 @@ jobs:
         run: |
           git config user.name "surveillance-prix"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # un tour resté en file d'attente part d'un ancien commit : repartir du dernier état
+          git fetch -q origin "${{ github.ref_name }}" && git reset -q --hard FETCH_HEAD
           python surveiller.py
         # sans les Secrets, le script s'arrête en erreur et la chaîne ne repart pas
       - name: Passer le relais au tour suivant

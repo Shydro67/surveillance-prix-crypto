@@ -265,7 +265,8 @@ def pousser(message):
             return
         subprocess.run(["git", "commit", "-q", "-m", message], cwd=ICI, check=True)
         for _ in range(3):
-            subprocess.run(["git", "pull", "-q", "--rebase"], cwd=ICI)
+            if subprocess.run(["git", "pull", "-q", "--rebase"], cwd=ICI).returncode != 0:
+                subprocess.run(["git", "rebase", "--abort"], cwd=ICI)
             if subprocess.run(["git", "push", "-q"], cwd=ICI).returncode == 0:
                 return
             time.sleep(10)
