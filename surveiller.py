@@ -42,7 +42,7 @@ COINGECKO = {"JLP": "jupiter-perpetuals-liquidity-provider-token", "BNB": "binan
              "HYPE": "hyperliquid", "JUP": "jupiter-exchange-solana"}
 
 # Volatilité anormale : variation en % sur 1 h et sur 15 min
-SEUIL_1H = {"BTC": 4, "ETH": 5, "SOL": 6, "BNB": 5, "XRP": 6, "HYPE": 7, "JUP": 8, "JLP": 3}
+SEUIL_1H = {"BTC": 4, "ETH": 5, "SOL": 6, "BNB": 5, "XRP": 6, "HYPE": 7, "JUP": 8}  # JLP retiré le 17/12/2026 (relevé seulement) ; remettre "JLP": 3 au besoin
 SEUIL_15M = {k: round(v * 0.6, 1) for k, v in SEUIL_1H.items()}
 # Baisse rapide sur 4 h (ajoutée le 14/12) : une chute de -9 % en 8 h a déjà eu lieu.
 SEUIL_4H = {}  # désactivée le 15/12/2026 (plus de position concernée) ; remettre {"JLP": 4} au besoin
