@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["surveiller.py", ".github/workflows/**"]
+    paths: ["*.py", ".github/workflows/**"]
 
 concurrency:
   group: surveillance

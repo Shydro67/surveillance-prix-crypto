@@ -5,6 +5,11 @@ Toutes les minutes : relève les prix, alerte sur le téléphone (ntfy) si un pa
 est touché ou si un prix bouge anormalement vite.
 Toutes les heures : note les prix dans donnees/prix_horaires.csv et pousse le dépôt.
 Toutes les minutes aussi : archive des prix dans donnees/minutes/AAAA-MM-JJ.csv (un fichier par jour UTC).
+Depuis le 20/12/2026 :
+- deuxième source (OKX) relevée chaque minute : secours si Kraken ne répond pas, contrôle croisé avant
+  une alerte de mouvement anormal, archive dans donnees/okx/AAAA-MM-JJ.csv ;
+- rattrapage automatique des trous (minutes des 12 dernières heures, heures des 29 derniers jours)
+  au démarrage de chaque tour, noté dans donnees/rattrapages.csv.
 
 Réglages secrets (GitHub Secrets, jamais dans ce fichier) :
   NTFY_TOKEN  jeton ntfy
@@ -23,6 +28,9 @@ import urllib.request
 from collections import deque
 from datetime import datetime, timezone
 
+import collectes
+import rattrapage
+
 ACTIFS = ["BTC", "ETH", "SOL", "BNB", "XRP", "HYPE", "JUP", "JLP", "USDC", "USDT"]
 
 # Paires Kraken : nom demandé -> noms possibles dans la réponse
@@ -37,6 +45,12 @@ KRAKEN = {
     "USDC": ("USDCUSD", ["USDCUSD"]),
     "USDT": ("USDTZUSD", ["USDTZUSD", "USDTUSD"]),
 }
+# Deuxième source : OKX (paires en USDT, ramenées en dollars avec le prix de l'USDT)
+OKX = {"BTC": "BTC-USDT", "ETH": "ETH-USDT", "SOL": "SOL-USDT", "BNB": "BNB-USDT", "XRP": "XRP-USDT",
+       "HYPE": "HYPE-USDT", "JUP": "JUP-USDT", "USDC": "USDC-USDT", "USDT": "USDT-USD"}
+ACTIFS_OKX = list(OKX)
+ECART_SOURCES = 1.5      # % d'écart Kraken / OKX qui est noté (2 relevés de suite, au plus 1 fois / 6 h)
+ECART_CONFIRMATION = 1.0  # une alerte de mouvement anormal part seulement si OKX est à moins de 1 % de Kraken
 JLP_MINT = "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4"
 COINGECKO = {"JLP": "jupiter-perpetuals-liquidity-provider-token", "BNB": "binancecoin",
              "HYPE": "hyperliquid", "JUP": "jupiter-exchange-solana"}
@@ -58,6 +72,8 @@ ICI = os.path.dirname(os.path.abspath(__file__))
 F_PRIX = os.path.join(ICI, "donnees", "prix_horaires.csv")
 F_ALERTES = os.path.join(ICI, "donnees", "alertes.csv")
 D_MINUTES = os.path.join(ICI, "donnees", "minutes")  # archive : un fichier par jour UTC (AAAA-MM-JJ.csv)
+D_OKX = os.path.join(ICI, "donnees", "okx")  # archive de la deuxième source, même forme que minutes/
+F_RATTRAPAGES = os.path.join(ICI, "donnees", "rattrapages.csv")
 F_RELAIS = os.path.join(ICI, "donnees", "etat_relais.json")
 RELAIS_MAX_MIN = 30  # mémoire reprise si le tour précédent s'est arrêté il y a moins de 30 min
 
@@ -72,8 +88,28 @@ def get_json(url, timeout=15):
         return json.loads(r.read().decode())
 
 
+PRIX_OKX = {}     # dernier relevé OKX (en dollars), vide si OKX n'a pas répondu
+DE_SECOURS = set()  # actifs dont le prix principal vient d'OKX à ce relevé
+
+
+def relever_okx(usdt_kraken=None):
+    """Prix OKX en dollars. Un seul appel pour toutes les paires."""
+    d = get_json("https://www.okx.com/api/v5/market/tickers?instType=SPOT")
+    m = {x["instId"]: x for x in d.get("data", [])}
+    out = {}
+    if "USDT-USD" in m:
+        out["USDT"] = float(m["USDT-USD"]["last"])
+    usdt = usdt_kraken or out.get("USDT") or 1.0
+    for actif, paire in OKX.items():
+        if actif != "USDT" and paire in m and float(m[paire]["last"]) > 0:
+            out[actif] = float(m[paire]["last"]) * usdt
+    return out
+
+
 def relever():
+    global PRIX_OKX, DE_SECOURS
     prix = {}
+    PRIX_OKX, DE_SECOURS = {}, set()
     try:
         pairs = ",".join(p for p, _ in KRAKEN.values())
         d = get_json(f"https://api.kraken.com/0/public/Ticker?pair={pairs}")
@@ -85,6 +121,16 @@ def relever():
                     break
     except Exception as e:
         print("Kraken en panne :", e, flush=True)
+    try:
+        PRIX_OKX = relever_okx(prix.get("USDT"))
+        for a, v in PRIX_OKX.items():
+            if a not in prix:  # Kraken muet pour cet actif : OKX prend le relais
+                prix[a] = v
+                DE_SECOURS.add(a)
+        if DE_SECOURS:
+            print("Prix de secours OKX :", " ".join(sorted(DE_SECOURS)), flush=True)
+    except Exception as e:
+        print("OKX en panne :", e, flush=True)
     try:
         d = get_json(f"https://lite-api.jup.ag/price/v3?ids={JLP_MINT}")
         prix["JLP"] = float(d[JLP_MINT]["usdPrice"])
@@ -274,6 +320,16 @@ def pousser(message):
         print("git en échec :", e, flush=True)
 
 
+def derniere_heure_ecrite():
+    """Dernière heure déjà notée dans le relevé horaire (pour ne pas l'écrire deux fois après un relais)."""
+    try:
+        with open(F_PRIX) as f:
+            lignes = f.read().splitlines()
+        return lignes[-1].split(",")[0] if len(lignes) > 1 else None
+    except FileNotFoundError:
+        return None
+
+
 def fmt(p):
     return f"{p:.4f}".rstrip("0").rstrip(".") if p < 10 else f"{p:.2f}"
 
@@ -310,6 +366,9 @@ def main():
     histo = deque()
     etat = {"echecs": 0, "aveugle": False, "heure": None, "jour": None, "clotures": {}, "signale_b": set()}
     reprendre_relais(etat, arme, derniere_alerte, histo)
+    rattrapage.tout(ACTIFS, KRAKEN)
+    pousser("Rattrapage des trous du relevé")  # sans effet s'il n'y avait rien à rattraper
+    etat["heure"] = derniere_heure_ecrite() or etat["heure"]  # jamais deux lignes pour la même heure
     debut = time.time()
 
     while time.time() - debut < DUREE_MAX_MIN * 60:
@@ -399,13 +458,30 @@ def tour(t, paliers, arme, derniere_alerte, histo, etat):
                 nouvelles.append((a, "volatilite",
                                   f"{a} {var:+.1f} % en {minutes} min ({fmt(ancien)} -> {fmt(v)} $)", v))
                 break
+    # Écart entre les deux sources (noté sans alerte téléphone : 2 relevés de suite, 1 fois / 6 h par actif)
+    for a, o in PRIX_OKX.items():
+        if a in prix and a not in DE_SECOURS and a not in ("USDC", "USDT"):
+            ecart = (prix[a] / o - 1) * 100
+            if abs(ecart) >= ECART_SOURCES:
+                nouvelles.append((a, "ecart_sources",
+                                  f"{a} : Kraken {fmt(prix[a])} $ et OKX {fmt(o)} $ ({ecart:+.1f} %)", prix[a]))
     avant = etat.get("anormaux", set())
     etat["anormaux"] = {(a, g) for a, g, _, _ in nouvelles}
     for a, genre, texte, v in nouvelles:
         cle = (a, genre)
         if cle not in avant:  # attendre un 2e relevé de suite
             continue
+        if genre == "ecart_sources":
+            if t - derniere_alerte.get(cle, 0) >= 6 * 3600:
+                derniere_alerte[cle] = t
+                noter_alerte(genre, a, fmt(v), texte)
+                pousser(f"Ecart entre sources {a}")
+            continue
         if t - derniere_alerte.get(cle, 0) < PAUSE_ALERTE_MIN * 60:
+            continue
+        if genre == "volatilite" and a in PRIX_OKX and a not in DE_SECOURS \
+                and abs(v / PRIX_OKX[a] - 1) * 100 > ECART_CONFIRMATION:
+            print(f"Mouvement {a} non confirmé par la deuxième source : pas d'alerte.", flush=True)
             continue
         derniere_alerte[cle] = t
         ntfy("Mouvement anormal : " + texte)
@@ -420,6 +496,19 @@ def tour(t, paliers, arme, derniere_alerte, histo, etat):
         ajouter_ligne(os.path.join(D_MINUTES, m.strftime("%Y-%m-%d") + ".csv"), ["horodatage_utc"] + ACTIFS,
                       [m.strftime("%Y-%m-%d %H:%M")] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
 
+        if PRIX_OKX:
+            os.makedirs(D_OKX, exist_ok=True)
+            ajouter_ligne(os.path.join(D_OKX, m.strftime("%Y-%m-%d") + ".csv"), ["horodatage_utc"] + ACTIFS_OKX,
+                          [m.strftime("%Y-%m-%d %H:%M")] + [fmt(PRIX_OKX[a]) if a in PRIX_OKX else ""
+                                                            for a in ACTIFS_OKX])
+
+    # Collectes de marché (carnets Hyperliquid, fortes baisses Kraken) : jamais bloquantes
+    suivi = ""
+    try:
+        suivi = collectes.tout(maintenant().strftime("%Y-%m-%d %H:%M"))
+    except Exception as e:
+        print("Collectes en échec :", e, flush=True)
+
     # Relevé horaire
     heure = maintenant().strftime("%Y-%m-%d %H:00")
     if heure != etat["heure"] and prix:
@@ -429,7 +518,7 @@ def tour(t, paliers, arme, derniere_alerte, histo, etat):
         pousser(f"Prix {heure}")
 
     print(maintenant().strftime("%H:%M"), " ".join(f"{a}={fmt(prix[a])}" for a in ACTIFS if a in prix),
-          flush=True)
+          f"| okx={len(PRIX_OKX)}", suivi, flush=True)
 
 
 if __name__ == "__main__":
