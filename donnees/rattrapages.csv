@@ -1,0 +1,4 @@
+fait_le_utc,fichier,premier_trou_utc,dernier_trou_utc,lignes_ajoutees,source
+2026-12-20 08:28,minutes,2026-12-20 00:00,2026-12-20 08:25,27,Kraken bougies 1 min (ouverture) ; JLP DefiLlama
+2026-12-20 08:28,prix_horaires.csv,2026-12-08 12:00,2026-12-20 08:00,-20,doublons retirés (première valeur gardée)
+2026-12-20 08:28,prix_horaires.csv,2026-12-15 16:00,2026-12-15 16:00,1,Kraken bougies 1 h (ouverture) ; JLP DefiLlama
