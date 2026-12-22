@@ -1,6 +1,6 @@
 name: Sonde Cloudflare
 
-# À la main : met la sonde en ligne, lit son journal pendant quelques minutes, puis la retire. Prix publics seulement.
+# À la main : fait tourner la sonde sur le réseau de Cloudflare et affiche ses mesures. Prix publics seulement.
 on:
   workflow_dispatch:
 
@@ -22,7 +22,11 @@ jobs:
         with:
           node-version: "24"
       - run: npm ci --no-fund --no-audit
-      - run: npx wrangler deploy -c sonde.jsonc
-      - run: timeout 420 npx wrangler tail sonde-prix --format json | jq -rc --unbuffered '.eventTimestamp as $t | .logs[]?.message[]' || true
-      - if: always()
-        run: npx wrangler delete --name sonde-prix --force
+      - name: Exécuter la sonde chez Cloudflare sans la publier, trois fois à une minute d'écart
+        run: |
+          npx wrangler dev -c sonde.jsonc --remote --test-scheduled --port 8799 > journal.txt 2>&1 &
+          sonde=$!
+          sleep 15
+          for i in 1 2 3; do curl -s -m 40 "http://localhost:8799/__scheduled?cron=*+*+*+*+*"; sleep 45; done
+          kill $sonde
+          cat journal.txt
