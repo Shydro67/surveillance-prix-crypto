@@ -37,14 +37,26 @@ cas semblables depuis 2022.
 | `rattrapages.csv` | Journal des minutes et heures comblées |
 | `etat_relais.json`, `etat_collectes.json` | Mémoire passée au tour suivant |
 
-Essais sans Internet : `python3 -m unittest discover tests`.
+Essais sans Internet : `python3 -m unittest discover tests` et `node --test "cloudflare/tests/*.test.mjs"` (Node 22 ou plus).
 
 ## Ailleurs que sur GitHub Actions
 
-`serveur/installer.sh` installe le même script sur une machine Linux allumée 24 h/24 (petit serveur ou mini PC) : il tourne
-en service, repart seul après une panne ou un redémarrage, et enregistre au même endroit. Ne pas laisser tourner les deux à
-la fois : désactiver d'abord le workflow « Surveillance des prix » (onglet Actions).
-
 Une nouvelle version poussée dans le dépôt est prise en compte à l'enregistrement de l'heure suivante, sans intervention.
+Deux installations sont prêtes ; dans les deux cas, désactiver d'abord le workflow « Surveillance des prix » (onglet Actions).
 
-Les réglages sensibles (jeton ntfy, canal, paliers) sont dans les Secrets du dépôt, jamais dans le code.
+**Une machine Linux allumée 24 h/24** (petit serveur ou mini PC) : `serveur/installer.sh` y installe le même script en
+service. Il repart seul après une panne ou un redémarrage et enregistre au même endroit.
+
+**Cloudflare, offre gratuite** : `cloudflare/` contient le même travail écrit en JavaScript, réveillé chaque minute, sans
+machine à entretenir.
+
+- `src/alertes.js` est la copie de `alertes.py` : `tests/test_parite.py` joue les mêmes prix dans les deux et compare chaque
+  alerte. Une règle changée d'un côté doit l'être de l'autre.
+- En plus : Binance en troisième source, une alerte non partie est renvoyée dès que ntfy répond de nouveau, et une alerte
+  enregistrée survit à un arrêt.
+- Mise en ligne par `.github/workflows/deployer.yml`, avec deux Secrets de plus : `CLOUDFLARE_API_TOKEN` (modèle « Edit
+  Cloudflare Workers »), `JETON_GITHUB` (droits Contents et Pull requests en écriture sur ce seul dépôt).
+- `EN_SERVICE` vaut « non » dans `wrangler.jsonc` : essai à côté de l'ancien relevé, sans alerte, fichiers dans `essai/`.
+- `sonde.jsonc` met en ligne une petite page qui vérifie que les sites de prix répondent au réseau de Cloudflare.
+
+Les réglages sensibles (jetons, canal, paliers) sont dans les Secrets du dépôt, jamais dans le code.

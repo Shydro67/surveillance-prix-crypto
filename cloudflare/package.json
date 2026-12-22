@@ -1,0 +1,12 @@
+{
+  "name": "surveillance-prix-cloudflare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "essais": "node --no-warnings --test \"tests/*.test.mjs\"",
+    "deployer": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.176.2"
+  }
+}

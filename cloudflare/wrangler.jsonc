@@ -1,0 +1,11 @@
+{
+  "name": "surveillance-prix",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": { "crons": ["* * * * *"] },
+  "durable_objects": { "bindings": [{ "name": "VEILLEUR", "class_name": "Veilleur" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Veilleur"] }],
+  "vars": { "DEPOT": "Shydro67/surveillance-prix-crypto", "BOITE_PR": "1", "EN_SERVICE": "non" }
+}

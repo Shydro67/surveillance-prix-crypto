@@ -1,0 +1,43 @@
+name: Mise en ligne sur Cloudflare
+
+# Publie cloudflare/ quand il change. Ne fait rien tant que le secret CLOUDFLARE_API_TOKEN n'existe pas.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["cloudflare/**", "contexte_alertes.json", ".github/workflows/deployer.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare
+  cancel-in-progress: false
+
+jobs:
+  deployer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Essais (alertes identiques à alertes.py, pannes simulées)
+        run: |
+          node --no-warnings --test "cloudflare/tests/*.test.mjs"
+          python3 -m unittest discover -s tests
+      - name: Mise en ligne
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        working-directory: cloudflare
+        env:
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          JETON_GITHUB: ${{ secrets.JETON_GITHUB }}
+        run: |
+          npm ci --no-fund --no-audit
+          npx wrangler deploy
+          # les secrets passent par l'entrée standard, jamais dans le journal
+          jq -n '{NTFY_TOKEN: env.NTFY_TOKEN, NTFY_TOPIC: env.NTFY_TOPIC, JETON_GITHUB: env.JETON_GITHUB}' | npx wrangler secret bulk
