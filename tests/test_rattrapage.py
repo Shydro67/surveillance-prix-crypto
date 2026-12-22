@@ -29,6 +29,9 @@ def faux_json(url, timeout=20):
     if u.netloc == "coins.llama.fi":
         lot = json.loads(q["coins"])[r.JLP]
         return {"coins": {r.JLP: {"prices": [{"timestamp": t + 20, "price": 3.2, "confidence": .99} for t in lot[::3]]}}}
+    if u.netloc == "datapi.jup.ag":
+        fin = int(q["to"]) // 1000
+        return {"candles": [{"time": t, "open": 9, "close": 3.21} for t in range(fin - int(q["candles"]) * 60, fin, 60)]}
     if u.netloc == "api.kraken.com":
         p = PRIX[q["pair"][:-3]]
         debut = int(q["since"]) // 60 * 60
@@ -89,7 +92,33 @@ class Rattrapage(unittest.TestCase):
         self.remplir(r.D_MINUTES, ACTIFS, [m for m in range(300, 1, -1) if not 100 <= m < 110])
         self.assertEqual(r.minutes(ACTIFS, KRAKEN), 10)
         l = self.lignes(r.D_MINUTES)[MAINTENANT // 60 * 60 - 105 * 60]
-        self.assertEqual((l[1], l[4]), ("45000.00", "3.2"))
+        self.assertEqual((l[1], l[4]), ("45000.00", "3.21"))
+
+    def test_cases_jlp_vides(self):
+        def vider(minutes):
+            for f in os.listdir(r.D_MINUTES):
+                chemin = os.path.join(r.D_MINUTES, f)
+                entete, lignes = r._lire(chemin)
+                for m in minutes:
+                    if MAINTENANT // 60 * 60 - m * 60 in lignes:
+                        lignes[MAINTENANT // 60 * 60 - m * 60][4] = ""
+                r._ecrire(chemin, entete, lignes)
+        self.remplir(r.D_MINUTES, ACTIFS, range(3000, 1, -1))
+        vider([3, 50, 51, 2500])
+        self.assertEqual(r.jlp_vides(0.5), 2)                 # la minute 3 est trop récente, la 2500 hors des 12 heures
+        self.assertEqual(r.jlp_vides(29), 1)
+        self.assertEqual(r.jlp_vides(29), 0)
+        l = self.lignes(r.D_MINUTES)
+        self.assertEqual([l[MAINTENANT // 60 * 60 - m * 60][4] for m in (3, 50, 2500, 60)], ["", "3.21", "3.21", "7"])
+        self.assertEqual(len(l), 2999)
+        vider([200, 201, 202])
+        def panne(url, timeout=20):
+            if "jup.ag" in url:
+                raise OSError("muet")
+            return faux_json(url)
+        with mock.patch.object(r, "_json", panne):
+            self.assertEqual(r.jlp_vides(29), 3)              # DefiLlama prend le relais
+        self.assertEqual(self.lignes(r.D_MINUTES)[MAINTENANT // 60 * 60 - 200 * 60][4], "3.2")
 
     def test_deuxieme_source_trous_et_doublons(self):
         self.remplir(r.D_MINUTES, ACTIFS, range(500, 1, -1))

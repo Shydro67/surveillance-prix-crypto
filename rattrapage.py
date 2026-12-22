@@ -1,9 +1,10 @@
 """Rattrapage automatique des trous dans les relevés (ajouté le 20/12/2026).
 
 - Minutes : les minutes absentes des 12 dernières heures de donnees/minutes/ sont complétées avec
-  l'ouverture de la bougie 1 minute de Kraken (JLP : DefiLlama, à 2 min 30 près, sinon vide).
+  l'ouverture de la bougie 1 minute de Kraken (JLP : bougies de Jupiter, puis DefiLlama à 2 min 30 près, sinon vide).
 - Minutes plus anciennes (longue panne, 29 jours au plus) : ouverture de la bougie 1 minute de Binance, ramenée
   en dollars avec l'USDT d'OKX à la même minute. Vérifié seulement au démarrage d'un tour.
+- Cases JLP vides (Jupiter muet au moment du relevé) : dernier échange connu avant la minute, chez Jupiter.
 - Deuxième source (donnees/okx/) : ouverture de la bougie 1 minute d'OKX, même calcul que le relevé.
 - Heures : les heures absentes des 29 derniers jours de donnees/prix_horaires.csv sont complétées avec
   l'archive à la minute si elle existe, sinon l'ouverture de la bougie 1 heure de Kraken (JLP : DefiLlama).
@@ -27,6 +28,7 @@ F_PRIX = os.path.join(ICI, "donnees", "prix_horaires.csv")
 F_JOURNAL = os.path.join(ICI, "donnees", "rattrapages.csv")
 JLP = "solana:27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4"
 BINANCE = "https://data-api.binance.vision/api/v3/klines?symbol={}USDT&interval=1m&limit=1000&startTime={}&endTime={}"
+JUPITER = "https://datapi.jup.ag/v2/charts/{}?interval=1_MINUTE&to={}&candles={}&type=price&quote=usd"
 OKX = "https://www.okx.com/api/v5/market/history-candles?instId={}&bar=1m&limit=100&after={}&before={}"
 FORMAT = "%Y-%m-%d %H:%M"
 
@@ -106,9 +108,29 @@ def _jlp(ts, largeur):
     return None
 
 
+def _jlp_jupiter(trous):
+    """{minute: dernier échange du JLP avant cette minute, 10 min au plus} d'après les bougies d'une minute de Jupiter."""
+    out, reste = {}, sorted(trous)
+    while reste:
+        lot = [t for t in reste if t < reste[0] + 900 * 60]
+        reste = reste[len(lot):]
+        try:
+            d = _json(JUPITER.format(JLP.split(":")[1], lot[-1] * 1000, (lot[-1] - lot[0]) // 60 + 15))
+            clotures = {int(c["time"]): float(c["close"]) for c in d.get("candles", [])}
+        except Exception as e:
+            print("Bougies de Jupiter en échec :", e, flush=True)
+            continue
+        for t in lot:
+            recul = next((r for r in range(60, 660, 60) if t - r in clotures), None)
+            if recul:
+                out[t] = clotures[t - recul]
+    return out
+
+
 def _jlp_minutes(trous):
-    """{minute: prix du JLP} chez DefiLlama, à 2 min 30 près, 100 minutes par demande."""
-    out = {}
+    """{minute: prix du JLP} : bougies de Jupiter, puis DefiLlama à 2 min 30 près (100 minutes par demande)."""
+    out = _jlp_jupiter(trous)
+    trous = [t for t in trous if t not in out]
     for i in range(0, len(trous), 100):
         lot = [t + 30 for t in trous[i:i + 100]]
         try:
@@ -182,7 +204,7 @@ def minutes(actifs, kraken, heures=12):
         for jour, (entete, lignes) in fichiers.items():
             if entete:
                 _ecrire(os.path.join(D_MINUTES, jour + ".csv"), entete, lignes)
-        _noter("minutes", trous[0], trous[-1], ajoutees, "Kraken bougies 1 min (ouverture) ; JLP DefiLlama")
+        _noter("minutes", trous[0], trous[-1], ajoutees, "Kraken bougies 1 min (ouverture) ; JLP bougies Jupiter")
     return ajoutees
 
 
@@ -261,8 +283,28 @@ def anciennes(actifs, jours=29):
     for jour in touches:
         _ecrire(os.path.join(D_MINUTES, jour + ".csv"), *fichiers[jour])
     if ajoutees:
-        _noter("minutes", trous[0], trous[-1], ajoutees, "Binance bougies 1 min (ouverture) x USDT d'OKX ; JLP DefiLlama")
+        _noter("minutes", trous[0], trous[-1], ajoutees, "Binance bougies 1 min (ouverture) x USDT d'OKX ; JLP bougies Jupiter")
     return ajoutees
+
+
+def jlp_vides(jours):
+    """Remplit les cases JLP restées vides dans donnees/minutes/. Renvoie le nombre de cases remplies."""
+    maintenant = int(time.time() // 60) * 60
+    _, fichiers = _absentes(D_MINUTES, maintenant - int(jours * 86400), maintenant - 300)
+    vides = {}
+    for jour, (entete, lignes) in fichiers.items():
+        if entete and "JLP" in entete:
+            col = entete.index("JLP")
+            vides.update({t: (jour, col) for t, l in lignes.items() if len(l) > col and not l[col] and t <= maintenant - 300})
+    prix = _jlp_minutes(sorted(vides)) if vides else {}
+    for t, p in prix.items():
+        jour, col = vides[t]
+        fichiers[jour][1][t][col] = _fmt(p)
+    for jour in {vides[t][0] for t in prix}:
+        _ecrire(os.path.join(D_MINUTES, jour + ".csv"), *fichiers[jour])
+    if prix:
+        _noter("minutes (JLP)", min(prix), max(prix), len(prix), "Jupiter bougies 1 min (dernier échange avant la minute)")
+    return len(prix)
 
 
 def deuxieme_source(paires, jours):
@@ -378,6 +420,7 @@ def heures(actifs, kraken, jours=29):
 def tout(actifs, kraken, okx, demarrage=False):
     """Un passage : les 12 dernières heures chaque heure, tout l'historique récent au démarrage d'un tour."""
     travaux = [("minutes", lambda: minutes(actifs, kraken)), ("heures", lambda: heures(actifs, kraken)),
+               ("cases JLP vides", lambda: jlp_vides(29 if demarrage else 0.5)),
                ("minutes de la deuxième source", lambda: deuxieme_source(okx, 29 if demarrage else 0.5))]
     if demarrage:
         travaux[1:1] = [("minutes anciennes", lambda: anciennes(actifs)), ("doublons Hyperliquid", doublons_hip3)]
