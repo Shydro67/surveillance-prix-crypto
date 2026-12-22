@@ -1,0 +1,26 @@
+[Unit]
+Description=Surveillance des prix crypto, une lecture par minute
+Documentation=https://github.com/Shydro67/surveillance-prix-crypto
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=surveillance
+WorkingDirectory=/opt/surveillance-prix/depot
+EnvironmentFile=/etc/surveillance-prix/secrets.env
+Environment=ENREGISTRER=1 BOITE_PR=1 GITHUB_REPOSITORY=Shydro67/surveillance-prix-crypto PYTHONDONTWRITEBYTECODE=1
+# repart toujours de la dernière version du dépôt ; sans réseau, démarre avec la version déjà là
+ExecStartPre=-/bin/sh -c 'git fetch -q origin main && git reset -q --hard FETCH_HEAD'
+ExecStart=/usr/bin/python3 surveiller.py
+# le script s'arrête de lui-même toutes les 5 h 40, ou quand une nouvelle version arrive : il est relancé aussitôt
+Restart=always
+RestartSec=3
+TimeoutStopSec=90
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/surveillance-prix
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

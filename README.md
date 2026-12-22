@@ -39,4 +39,12 @@ cas semblables depuis 2022.
 
 Essais sans Internet : `python3 -m unittest discover tests`.
 
+## Ailleurs que sur GitHub Actions
+
+`serveur/installer.sh` installe le même script sur une machine Linux allumée 24 h/24 (petit serveur ou mini PC) : il tourne
+en service, repart seul après une panne ou un redémarrage, et enregistre au même endroit. Ne pas laisser tourner les deux à
+la fois : désactiver d'abord le workflow « Surveillance des prix » (onglet Actions).
+
+Une nouvelle version poussée dans le dépôt est prise en compte à l'enregistrement de l'heure suivante, sans intervention.
+
 Les réglages sensibles (jeton ntfy, canal, paliers) sont dans les Secrets du dépôt, jamais dans le code.
