@@ -22,6 +22,7 @@ export async function lireJson(url, { corps, delai = 12000, entetes = {} } = {})
     method: corps === undefined ? "GET" : "POST",
     headers: { "User-Agent": "lecteur/1.0", ...(corps === undefined ? {} : { "Content-Type": "application/json" }), ...entetes },
     body: corps === undefined ? undefined : JSON.stringify(corps),
+    cache: "no-store",                  // sans cela, Kraken rendait la réponse de la minute d'avant (essai du 22/12/2026)
     signal: AbortSignal.timeout(delai),
   });
   if (!r.ok) {
@@ -55,28 +56,28 @@ async function releverOkx() {
   return out;
 }
 
-/** Troisième source, hors du réseau de Cloudflare (Kraken et OKX sont derrière lui et limitent chaque adresse). */
-async function releverBinance() {
-  const paires = Object.fromEntries(ACTIFS_OKX.filter((a) => a !== "USDT").map((a) => [`${a}USDT`, a])), out = {};
-  const d = await lireJson(`https://data-api.binance.vision/api/v3/ticker/price?symbols=${encodeURIComponent(JSON.stringify(Object.keys(paires)))}`);
-  for (const x of d) if (Number(x.price) > 0) out[paires[x.symbol]] = Number(x.price);
+/** Troisième source : milieu du carnet des contrats Hyperliquid, en dollars. Essai du 22/12/2026 : OKX refuse souvent les
+ *  adresses partagées de Cloudflare (429) et Binance toujours (403) ; Hyperliquid répond à chaque minute. */
+async function releverHyperliquid() {
+  const d = await lireJson("https://api.hyperliquid.xyz/info", { corps: { type: "allMids" } }), out = {};
+  for (const a of ACTIFS_OKX) if (Number(d[a]) > 0) out[a] = Number(d[a]);
   return out;
 }
 
 /** Une minute de prix : { prix, okx, controle, secours, soucis }. `controle` est la deuxième source disponible (OKX,
- *  sinon Binance) ; `dernierJlp` sert à écarter un prix Jupiter aberrant. */
+ *  sinon Hyperliquid) ; `dernierJlp` sert à écarter un prix Jupiter aberrant. */
 export async function relever(dernierJlp) {
   const soucis = [];
   const essai = (nom, promesse) => promesse.catch((e) => { soucis.push(`${nom} : ${e.message}`); return null; });
-  const [kraken, okxBrut, binanceBrut, jup] = await Promise.all([
-    essai("Kraken", releverKraken()), essai("OKX", releverOkx()), essai("Binance", releverBinance()),
+  const [kraken, okxBrut, hyper, jup] = await Promise.all([
+    essai("Kraken", releverKraken()), essai("OKX", releverOkx()), essai("Hyperliquid", releverHyperliquid()),
     essai("Jupiter", lireJson(`https://lite-api.jup.ag/price/v3?ids=${JLP_MINT}`)),
   ]);
   const prix = { ...kraken }, secours = [];
   const usdt = prix.USDT || okxBrut?.USDT || 1;            // paires en USDT ramenées en dollars
   const dollars = (d) => Object.fromEntries(Object.entries(d ?? {}).map(([a, v]) => [a, a === "USDT" ? v : v * usdt]));
-  const okx = dollars(okxBrut), binance = dollars(binanceBrut);
-  for (const source of [okx, binance]) for (const [a, v] of Object.entries(source)) if (!(a in prix)) { prix[a] = v; secours.push(a); }
+  const okx = dollars(okxBrut);
+  for (const source of [okx, hyper ?? {}]) for (const [a, v] of Object.entries(source)) if (!(a in prix)) { prix[a] = v; secours.push(a); }
   let jlp = Number(jup?.[JLP_MINT]?.usdPrice) || null;
   const manquants = Object.keys(COINGECKO).filter((a) => !(a in prix) && !(a === "JLP" && jlp));
   const douteux = jlp && dernierJlp && Math.abs(jlp / dernierJlp - 1) > 0.02;
@@ -89,7 +90,7 @@ export async function relever(dernierJlp) {
     for (const a of manquants) if (usd(a)) prix[a] = usd(a);
   }
   if (jlp) prix.JLP = jlp;
-  return { prix, okx, controle: okxBrut ? ["OKX", okx] : ["Binance", binance], secours, soucis };
+  return { prix, okx, controle: okxBrut ? ["OKX", okx] : ["Hyperliquid", hyper ?? {}], secours, soucis };
 }
 
 /** Clôture de la veille (journée UTC) sur Kraken, pour le candidat B du fil Trading. */

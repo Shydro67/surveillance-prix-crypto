@@ -53,7 +53,7 @@ machine à entretenir.
 
 - `src/alertes.js` est la copie de `alertes.py` : `tests/test_parite.py` joue les mêmes prix dans les deux et compare chaque
   alerte. Une règle changée d'un côté doit l'être de l'autre.
-- En plus : Binance en troisième source, une alerte non partie est renvoyée dès que ntfy répond de nouveau, et une alerte
+- En plus : Hyperliquid en troisième source, une alerte non partie est renvoyée dès que ntfy répond de nouveau, et une alerte
   enregistrée survit à un arrêt.
 - Mise en ligne par `.github/workflows/deployer.yml`, avec deux Secrets de plus : `CLOUDFLARE_API_TOKEN` (modèle « Edit
   Cloudflare Workers »), `JETON_GITHUB` (droits Contents et Pull requests en écriture sur ce seul dépôt).

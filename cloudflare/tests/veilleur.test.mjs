@@ -59,8 +59,8 @@ class Monde {
       return reponse({ error: [], result: { X: b, last: fin - (fin % pas) - pas } });
     }
     if (h === "www.okx.com") return reponse({ data: Object.keys(BASE).filter((a) => a !== "JLP").map((a) => ({ instId: a === "USDT" ? "USDT-USD" : `${a}-USDT`, last: String(this.prix(a, m, "okx")) })) });
-    if (h === "data-api.binance.vision") return reponse(JSON.parse(u.searchParams.get("symbols")).map((s) => ({ symbol: s, price: String(this.prix(s.slice(0, -4), m, "binance")) })));
     if (h === "lite-api.jup.ag") return reponse({ "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4": { usdPrice: this.prix("JLP", m) } });
+    if (h === "api.hyperliquid.xyz" && init.body.includes("allMids")) return reponse(Object.fromEntries(Object.keys(BASE).filter((a) => !/^(JLP|USD)/.test(a)).map((a) => [a, String(this.prix(a, m, "hyperliquid"))])));
     if (h === "api.hyperliquid.xyz") return reponse({ levels: [[{ px: "10", sz: "1" }], [{ px: "10.1", sz: "2" }]] });
     if (h === "coins.llama.fi") return reponse({ coins: {} });
     if (h === "api.coingecko.com") return reponse({});
@@ -134,7 +134,7 @@ test("arrêt brutal à chaque minute : aucune alerte perdue ni répétée", asyn
 });
 
 test("Kraken muet : OKX prend le relais ; tout muet 10 minutes : le téléphone sonne", async () => {
-  const m = new Monde({ pannes: (i) => (i >= 5 && i < 30 ? ["api.kraken.com"] : i >= 60 && i < 80 ? ["api.kraken.com", "www.okx.com", "lite-api.jup.ag", "data-api.binance.vision"] : []) });
+  const m = new Monde({ pannes: (i) => (i >= 5 && i < 30 ? ["api.kraken.com"] : i >= 60 && i < 80 ? ["api.kraken.com", "www.okx.com", "lite-api.jup.ag", "api.hyperliquid.xyz"] : []) });
   await m.avancer(130);
   const l = Object.fromEntries(m.lignes("minutes/2026-12-22.csv").map((x) => [x.slice(11, 16), x.split(",")]));
   assert.equal(l["11:10"][1], "45000.00");
@@ -168,7 +168,7 @@ test("palier : deux relevés de suite, puis réarmement", async () => {
   assert.deepEqual(m.tel.map((x) => [x[0], x[1]]), [[11, "urgent"], [41, "urgent"]]);
 });
 
-test("Kraken et OKX refusent les adresses de Cloudflare : Binance suffit pour les prix et les alertes", async () => {
+test("Kraken et OKX refusent les adresses de Cloudflare : Hyperliquid suffit pour les prix et les alertes", async () => {
   const m = new Monde({ pannes: () => ["api.kraken.com", "www.okx.com", "coins.llama.fi"], prix: (a, i) => (a === "BNB" && i >= 50 ? 410 : BASE[a]) });
   await m.avancer(70);
   assert.equal(m.lignes("minutes/2026-12-22.csv").length, 64);
