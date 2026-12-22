@@ -18,7 +18,7 @@ async function facons() {
     try {
       const r = await fetch(url, { headers: { "User-Agent": "lecteur/1.0" }, signal: AbortSignal.timeout(8000), ...init });
       const texte = await r.text();
-      return [nom, r.status, r.headers.get("cf-cache-status"), r.headers.get("age"), texte.match(/"c":\["([\d.]+)/)?.[1] ?? texte.slice(0, 90)];
+      return [nom, r.status, r.headers.get("cf-cache-status"), r.headers.get("age"), texte.match(/"(?:c":\[|last(?:Price)?":|price":|last_trade_price":)"?([\d.]+)/)?.[1] ?? texte.slice(0, 90)];
     } catch (e) { return [nom, e.message]; }
   };
   const flux = async () => {
@@ -38,6 +38,10 @@ async function facons() {
     lire("envoi", "https://api.kraken.com/0/public/Ticker", { method: "POST", body: "pair=XBTUSD", headers: { "User-Agent": "lecteur/1.0", "Content-Type": "application/x-www-form-urlencoded" } }),
     lire("bougies", `https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1&since=${m * 60 - 120}`),
     lire("futures", "https://futures.kraken.com/derivatives/api/v3/tickers/PF_XBTUSD"), flux(),
+    lire("Coinbase", "https://api.exchange.coinbase.com/products/BTC-USD/ticker"), lire("Bitstamp", "https://www.bitstamp.net/api/v2/ticker/btcusd/"),
+    lire("Gemini", "https://api.gemini.com/v1/pubticker/btcusd"), lire("Bitfinex", "https://api-pub.bitfinex.com/v2/ticker/tBTCUSD"),
+    lire("KuCoin", "https://api.kucoin.com/api/v1/market/orderbook/level1?symbol=BTC-USDT"), lire("Gate", "https://api.gateio.ws/api/v4/spot/tickers?currency_pair=BTC_USDT"),
+    lire("Bybit", "https://api.bybit.com/v5/market/tickers?category=spot&symbol=BTCUSDT"), lire("Hyperliquid", "https://api.hyperliquid.xyz/info", { method: "POST", body: '{"type":"allMids"}', headers: { "Content-Type": "application/json" } }),
   ]);
 }
 
