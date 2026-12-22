@@ -1,0 +1,28 @@
+name: Sonde Cloudflare
+
+# À la main : met la sonde en ligne, lit son journal pendant quelques minutes, puis la retire. Prix publics seulement.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sonde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci --no-fund --no-audit
+      - run: npx wrangler deploy -c sonde.jsonc
+      - run: timeout 270 npx wrangler tail sonde-prix --format json | jq -rc --unbuffered '.eventTimestamp as $t | .logs[]?.message[]' || true
+      - if: always()
+        run: npx wrangler delete --name sonde-prix --force
