@@ -22,7 +22,7 @@ export async function lireJson(url, { corps, delai = 12000, entetes = {} } = {})
     method: corps === undefined ? "GET" : "POST",
     headers: { "User-Agent": "lecteur/1.0", ...(corps === undefined ? {} : { "Content-Type": "application/json" }), ...entetes },
     body: corps === undefined ? undefined : JSON.stringify(corps),
-    cache: "no-store",                  // sans cela, Kraken rendait la réponse de la minute d'avant (essai du 22/12/2026)
+    cache: "no-store",
     signal: AbortSignal.timeout(delai),
   });
   if (!r.ok) {
@@ -32,6 +32,8 @@ export async function lireJson(url, { corps, delai = 12000, entetes = {} } = {})
   return r.json();
 }
 
+const minuteEnPlus = () => `&t=${Math.floor(Date.now() / 60000)}`;
+
 /** Dernier prix échangé, ramené entre le meilleur achat et la meilleure vente du moment. */
 function prixKraken(t) {
   const dernier = Number(t.c[0]), achat = Number(t.b[0]), vente = Number(t.a[0]);
@@ -39,7 +41,8 @@ function prixKraken(t) {
 }
 
 async function releverKraken() {
-  const d = await lireJson("https://api.kraken.com/0/public/Ticker?pair=" + Object.values(KRAKEN).map((n) => n[0]).join(","));
+  // La minute dans l'adresse : sans elle, le réseau de Cloudflare rend la réponse de la minute d'avant (essai du 22/12/2026)
+  const d = await lireJson("https://api.kraken.com/0/public/Ticker?pair=" + Object.values(KRAKEN).map((n) => n[0]).join(",") + minuteEnPlus());
   if (d.error?.length && !d.result) throw new Error("Kraken : " + d.error.join(", "));
   const out = {};
   for (const [a, noms] of Object.entries(KRAKEN)) {
@@ -170,7 +173,7 @@ async function carnetKraken(paire, cle, dernier, niveau) {
 export async function chutes(t, etat) {
   const jour = new Date(t * 1000).toISOString().slice(0, 10);
   const suivi = (etat.suivi_jusqu ??= {}), volumes = (etat.volumes ??= {});
-  const d = await lireJson("https://api.kraken.com/0/public/Ticker?pair=" + Object.keys(PAIRES).join(","), { delai: 15000 });
+  const d = await lireJson("https://api.kraken.com/0/public/Ticker?pair=" + Object.keys(PAIRES).join(",") + minuteEnPlus(), { delai: 15000 });
   const lignes = [], aSonder = [];
   for (const [paire, cle] of Object.entries(PAIRES)) {
     const x = d.result?.[cle] ?? d.result?.[paire];
