@@ -67,6 +67,8 @@ DECALAGE_S = 3     # le relevé d'une minute part 3 s après la minute pleine
 ARRET = threading.Event()
 DERNIER_JLP = None
 DUREE_MAX_MIN = int(os.environ.get("DUREE_MAX_MIN", "340"))
+# Enregistre dans le dépôt sur GitHub Actions, ou sur une machine allumée 24 h/24 (ENREGISTRER=1) ; pas pendant un essai.
+EN_SERVICE = os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("ENREGISTRER") == "1"
 ICI = os.path.dirname(os.path.abspath(__file__))
 F_PRIX = os.path.join(ICI, "donnees", "prix_horaires.csv")
 F_ALERTES = os.path.join(ICI, "donnees", "alertes.csv")
@@ -327,7 +329,7 @@ def reprendre_relais(etat, arme):
 
 
 def pousser(message):
-    if os.environ.get("GITHUB_ACTIONS") != "true":
+    if not EN_SERVICE:
         return
     try:
         subprocess.run(["git", "add", "donnees"], cwd=ICI, check=True)
@@ -356,7 +358,7 @@ def derniere_heure_ecrite():
 
 def main():
     os.makedirs(os.path.dirname(F_PRIX), exist_ok=True)
-    if os.environ.get("GITHUB_ACTIONS") == "true" and not (os.environ.get("NTFY_TOKEN") and os.environ.get("NTFY_TOPIC")):
+    if EN_SERVICE and not (os.environ.get("NTFY_TOKEN") and os.environ.get("NTFY_TOPIC")):
         print("Secrets NTFY_TOKEN / NTFY_TOPIC absents : arrêt.", flush=True)
         return 1
     verifier_jeton_ntfy()
