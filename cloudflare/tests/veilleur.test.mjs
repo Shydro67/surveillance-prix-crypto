@@ -14,7 +14,7 @@ registerHooks({                                     // ce que Cloudflare fournit
 });
 const { Veilleur } = await import("../src/index.js");
 const { fusionner } = await import("../src/github.js");
-const { KRAKEN, COLLECTES } = await import("../src/sources.js");
+const { BITSTAMP } = await import("../src/sources.js");
 
 const BASE = { BTC: 45000, ETH: 1500, SOL: 58, BNB: 440, XRP: 0.75, HYPE: 64, JUP: 0.18, JLP: 3.2, USDC: 1, USDT: 1 };
 const DEBUT = Date.UTC(2026, 11, 22, 10, 57, 30);
@@ -46,17 +46,14 @@ class Monde {
     this.appels++;
     if (this.pannes(m).includes(h)) return reponse("panne", 503);
     if (h === "ntfy.sh") { this.tel.push([m, init.headers.Priority, init.body]); return reponse({}); }
-    if (h === "api.kraken.com" && u.pathname.endsWith("Ticker")) {
-      const result = {}, veut = u.searchParams.get("pair").split(",");
-      for (const [a, noms] of Object.entries(KRAKEN)) if (veut.includes(noms[0])) { const p = String(this.prix(a, m)); result[noms.at(-1)] = { c: [p, "1"], b: [p, "1", "1"], a: [p, "1", "1"], v: ["10", "20"], o: p, l: [p, p] }; }
-      for (const [p, cle] of Object.entries(COLLECTES.PAIRES)) if (veut.includes(p)) result[cle] ??= { c: ["1", "1"], b: ["1", "1", "1"], a: ["1.01", "1", "1"], v: ["10", "20"], o: "1", l: ["1", "1"] };
-      return reponse({ error: [], result });
-    }
-    if (h === "api.kraken.com") {                   // bougies
-      const depuis = Number(u.searchParams.get("since")), pas = Number(u.searchParams.get("interval")) * 60, fin = Math.floor(this.horloge / 1000);
-      const a = Object.entries(KRAKEN).find(([, n]) => n[0] === u.searchParams.get("pair"))[0], b = [];
-      for (let t = Math.ceil(depuis / pas) * pas; t <= fin && b.length < 720; t += pas) { const p = String(this.prix(a, Math.floor((t * 1000 - DEBUT) / 60000))); b.push([t, p, p, p, p, p, "1", 1]); }
-      return reponse({ error: [], result: { X: b, last: fin - (fin % pas) - pas } });
+    if (h === "www.bitstamp.net" && u.pathname.endsWith("/ticker/")) return reponse(BITSTAMP.map((a) => { const p = String(this.prix(a, m)); return { pair: `${a}/USD`, last: p, bid: p, ask: p }; }));
+    if (h === "www.bitstamp.net") {                 // bougies
+      const pas = Number(u.searchParams.get("step")), a = u.pathname.split("/").at(-2).slice(0, -3).toUpperCase(), ohlc = [];
+      for (let t = Math.ceil(Number(u.searchParams.get("start")) / pas) * pas; t <= this.horloge / 1000 && ohlc.length < Number(u.searchParams.get("limit")); t += pas) {
+        const p = String(this.prix(a, Math.floor((t * 1000 - DEBUT) / 60000)));
+        ohlc.push({ timestamp: String(t), open: p, high: p, low: p, close: p, volume: "1" });
+      }
+      return reponse({ data: { ohlc } });
     }
     if (h === "www.okx.com") return reponse({ data: Object.keys(BASE).filter((a) => a !== "JLP").map((a) => ({ instId: a === "USDT" ? "USDT-USD" : `${a}-USDT`, last: String(this.prix(a, m, "okx")) })) });
     if (h === "lite-api.jup.ag") return reponse({ "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4": { usdPrice: this.prix("JLP", m) } });
@@ -133,14 +130,14 @@ test("arrêt brutal à chaque minute : aucune alerte perdue ni répétée", asyn
   assert.ok(x.tel.length >= 1);
 });
 
-test("Kraken muet : OKX prend le relais ; tout muet 10 minutes : le téléphone sonne", async () => {
-  const m = new Monde({ pannes: (i) => (i >= 5 && i < 30 ? ["api.kraken.com"] : i >= 60 && i < 80 ? ["api.kraken.com", "www.okx.com", "lite-api.jup.ag", "api.hyperliquid.xyz"] : []) });
+test("Bitstamp muet : OKX prend le relais ; tout muet 10 minutes : le téléphone sonne", async () => {
+  const m = new Monde({ pannes: (i) => (i >= 5 && i < 30 ? ["www.bitstamp.net"] : i >= 60 && i < 80 ? ["www.bitstamp.net", "www.okx.com", "lite-api.jup.ag", "api.hyperliquid.xyz"] : []) });
   await m.avancer(130);
   const l = Object.fromEntries(m.lignes("minutes/2026-12-22.csv").map((x) => [x.slice(11, 16), x.split(",")]));
   assert.equal(l["11:10"][1], "45000.00");
   assert.deepEqual(m.tel.map((x) => [x[1], x[2].slice(0, 40)]), [["high", "Les sources de prix ne répondent plus de"], ["default", "Les sources de prix répondent de nouveau"]]);
   assert.equal(new Set(Object.keys(l)).size, 124);         // les 20 minutes muettes ont été rattrapées avec les bougies
-  assert.match(m.depot["donnees/rattrapages.csv"], /Kraken bougies 1 min/);
+  assert.match(m.depot["donnees/rattrapages.csv"], /Bitstamp bougies 1 min/);
 });
 
 test("ntfy en panne : l'alerte part dès son retour, avec son heure", async () => {
@@ -168,8 +165,8 @@ test("palier : deux relevés de suite, puis réarmement", async () => {
   assert.deepEqual(m.tel.map((x) => [x[0], x[1]]), [[11, "urgent"], [41, "urgent"]]);
 });
 
-test("Kraken et OKX refusent les adresses de Cloudflare : Hyperliquid suffit pour les prix et les alertes", async () => {
-  const m = new Monde({ pannes: () => ["api.kraken.com", "www.okx.com", "coins.llama.fi"], prix: (a, i) => (a === "BNB" && i >= 50 ? 410 : BASE[a]) });
+test("Bitstamp et OKX muets : Hyperliquid suffit pour les prix et les alertes", async () => {
+  const m = new Monde({ pannes: () => ["www.bitstamp.net", "www.okx.com", "coins.llama.fi"], prix: (a, i) => (a === "BNB" && i >= 50 ? 410 : BASE[a]) });
   await m.avancer(70);
   assert.equal(m.lignes("minutes/2026-12-22.csv").length, 64);
   assert.match(m.tel[0][2], /^BNB −6,8 %/);

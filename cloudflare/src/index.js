@@ -13,12 +13,12 @@ import { DurableObject } from "cloudflare:workers";
 import contexte from "../../contexte_alertes.json";
 import { Vigie, fmt, message } from "./alertes.js";
 import { publier, reveiller } from "./github.js";
-import { ACTIFS, ACTIFS_OKX, KRAKEN, bougiesKraken, chutes, cloturesVeille, hip3, lireJson, relever } from "./sources.js";
+import { ACTIFS, ACTIFS_OKX, BITSTAMP, bougiesMinute, cloturesVeille, hip3, lireJson, relever } from "./sources.js";
 
 const DECALAGE_MS = 3000;            // le relevé d'une minute part 3 s après la minute pleine
 const MARGE_REARMEMENT = 0.005;      // un palier se réarme quand le prix repasse 0,5 % de l'autre côté
 const GARDE_J = 40;                  // durée de garde des minutes dans la base (le dépôt garde tout)
-const RATTRAPAGE_S = 11 * 3600;      // Kraken rend les 720 dernières bougies d'une minute
+const RATTRAPAGE_S = 11 * 3600;      // Bitstamp rend au plus 1000 bougies d'une minute par demande
 const JLP = "solana:27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4";
 
 const texteMinute = (t) => new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ");
@@ -32,7 +32,6 @@ export class Veilleur extends DurableObject {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS minutes (t INTEGER PRIMARY KEY, prix TEXT NOT NULL, okx TEXT);
       CREATE TABLE IF NOT EXISTS hip3 (t INTEGER PRIMARY KEY, lignes TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS chutes (t INTEGER PRIMARY KEY, lignes TEXT NOT NULL, carnets TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS alertes (n INTEGER PRIMARY KEY, t INTEGER NOT NULL, ligne TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS memoire (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL) WITHOUT ROWID;`);
   }
@@ -41,7 +40,7 @@ export class Veilleur extends DurableObject {
   get dossier() { return this.enService ? "donnees" : "essai"; }
   lire() {
     const l = this.sql.exec("SELECT valeur FROM memoire WHERE cle = 'etat'").toArray()[0];
-    return l ? JSON.parse(l.valeur) : { minute: 0, echecs: 0, aveugle: false, arme: {}, vu: {}, envois: [], soucis: [], collectes: {} };
+    return l ? JSON.parse(l.valeur) : { minute: 0, echecs: 0, aveugle: false, arme: {}, vu: {}, envois: [], soucis: [] };
   }
   ecrire(etat) { this.sql.exec("INSERT INTO memoire VALUES ('etat', ?) ON CONFLICT (cle) DO UPDATE SET valeur = excluded.valeur", JSON.stringify(etat)); }
   souci(etat, texte) {
@@ -101,7 +100,7 @@ export class Veilleur extends DurableObject {
     await this.candidatB(t, prix, etat);
 
     // Mouvements anormaux : une seule notification et un seul réveil par minute
-    const vigie = new Vigie(etat.vigie, contexte), nouvelles = vigie.examiner(t, prix, controle, secours, nom);
+    const vigie = new Vigie(etat.vigie, contexte), nouvelles = vigie.examiner(t, prix, controle, secours, nom, "Bitstamp");
     etat.vigie = vigie.etat();
     const [texte, priorite] = message(nouvelles);
     if (texte) this.telephone(etat, texte, priorite);
@@ -111,13 +110,9 @@ export class Veilleur extends DurableObject {
     if (nouvelles.length) etat.a_publier = "Alerte " + nouvelles.map((a) => `${a.genre} ${a.actif}`).join(", ");
     await this.envoyer(t, etat);
 
-    // Collectes de marché, jamais bloquantes
-    const [actions, baisses] = await Promise.allSettled([hip3(), chutes(t, etat.collectes)]);
-    if (actions.value?.length) this.sql.exec("INSERT OR IGNORE INTO hip3 VALUES (?, ?)", t, JSON.stringify(actions.value));
-    if (baisses.value?.lignes.length || baisses.value?.carnets.length) {
-      this.sql.exec("INSERT OR IGNORE INTO chutes VALUES (?, ?, ?)", t, JSON.stringify(baisses.value.lignes), JSON.stringify(baisses.value.carnets));
-    }
-    if (baisses.reason) this.souci(etat, `Collecte des baisses : ${baisses.reason.message}`);
+    // Marchés d'actions de Hyperliquid, jamais bloquants
+    const actions = await hip3().catch(() => []);
+    if (actions.length) this.sql.exec("INSERT OR IGNORE INTO hip3 VALUES (?, ?)", t, JSON.stringify(actions));
 
     if (t % 3600 === 0 || !etat.heure || t - etat.heure >= 3600) {
       etat.heure = Math.floor(t / 3600) * 3600;
@@ -217,13 +212,13 @@ export class Veilleur extends DurableObject {
     return out;
   }
 
-  /** Complète les minutes absentes avec l'ouverture des bougies de Kraken (JLP : DefiLlama) ; rien n'est inventé. */
+  /** Complète les minutes absentes avec l'ouverture des bougies de Bitstamp (JLP : DefiLlama) ; rien n'est inventé. */
   async rattraper(t, etat) {
     const trous = this.trous(t);
     if (!trous.length) return;
     const bougies = {};
-    for (const [a, [paire]] of Object.entries(KRAKEN)) {
-      try { bougies[a] = await bougiesKraken(paire, trous[0] - 660); } catch (e) { this.souci(etat, `Rattrapage ${a} : ${e.message}`); }
+    for (const a of BITSTAMP) {
+      try { bougies[a] = await bougiesMinute(a, trous[0] - 660); } catch (e) { this.souci(etat, `Rattrapage ${a} : ${e.message}`); }
     }
     let ajoutees = 0;
     for (const [i, m] of trous.entries()) {
@@ -245,7 +240,7 @@ export class Veilleur extends DurableObject {
     if (ajoutees) {
       this.souci(etat, `Rattrapage : ${ajoutees} minute(s) ajoutée(s).`);
       etat.rattrapages = [...(etat.rattrapages ?? []), [texteMinute(t), "minutes", texteMinute(trous[0]), texteMinute(trous[trous.length - 1]),
-        ajoutees, "Kraken bougies 1 min (ouverture) ; JLP DefiLlama"]].slice(-20);
+        ajoutees, "Bitstamp bougies 1 min (ouverture) ; JLP DefiLlama"]].slice(-20);
     }
   }
 
@@ -264,16 +259,6 @@ export class Veilleur extends DurableObject {
       out.push({
         chemin: `${this.dossier}/hip3/${jour}.csv`, entete: [...date, "marche", "achat", "taille_achat", "vente", "taille_vente"], colonnesCle: 2,
         lignes: lignes("SELECT t, lignes FROM hip3 WHERE t >= ? AND t < ? ORDER BY t").flatMap((l) => JSON.parse(l.lignes).map((x) => [texteMinute(l.t), ...x])),
-      });
-      const c = lignes("SELECT t, lignes, carnets FROM chutes WHERE t >= ? AND t < ? ORDER BY t");
-      out.push({
-        chemin: `${this.dossier}/chutes/${jour}.csv`, colonnesCle: 2, lignes: c.flatMap((l) => JSON.parse(l.lignes).map((x) => [texteMinute(l.t), ...x])),
-        entete: [...date, "paire", "dernier", "achat", "taille_achat", "vente", "taille_vente", "ecart_pb", "volume_jour", "volume_minute", "ouverture", "bas_jour", "baisse_pct"],
-      });
-      out.push({
-        chemin: `${this.dossier}/carnets/${jour}.csv`, colonnesCle: 2, lignes: c.flatMap((l) => JSON.parse(l.carnets).map((x) => [texteMinute(l.t), ...x])),
-        entete: [...date, "paire", "dernier", "niveau", "meilleur_achat", "meilleure_vente", "achats_usd_au_dessus_du_niveau",
-          "achats_usd_niveau_a_moins_1pct", "ventes_usd_a_plus_1pct", "niveaux_lus", "carnet_complet"],
       });
     }
     // relevé horaire : première minute de chaque heure des deux derniers jours
@@ -304,7 +289,7 @@ export class Veilleur extends DurableObject {
   }
 
   purger(t) {
-    for (const table of ["minutes", "hip3", "chutes"]) this.sql.exec(`DELETE FROM ${table} WHERE t < ?`, t - GARDE_J * 86400);
+    for (const table of ["minutes", "hip3"]) this.sql.exec(`DELETE FROM ${table} WHERE t < ?`, t - GARDE_J * 86400);
   }
 }
 

@@ -161,7 +161,7 @@ export class Vigie {
   }
 
   /** Prix d'une minute (`t` en secondes) -> alertes de cette minute. `prixOkx` : deuxième source, appelée `nom` dans le texte. */
-  examiner(t, prix, prixOkx = {}, deSecours = [], nom = "OKX") {
+  examiner(t, prix, prixOkx = {}, deSecours = [], nom = "OKX", principale = "Kraken") {
     this.charger(t, prix, prixOkx, deSecours);
     const alertes = [], vus = new Set();
     const confirme = (cle) => { vus.add(cle); return this.vus.has(cle); };
@@ -206,7 +206,7 @@ export class Vigie {
           this.derniere[cle] = t;
           alertes.push({
             genre: "ecart_sources", actif: a, prix: v, sens: "", telephone: false, urgence: false, niveau: null, sonore: false,
-            texte: `${a} : Kraken ${fmt(v)} $ et ${nom} ${fmt(prixOkx[a])} $ (${fr(ecart, 1, true)} %)`,
+            texte: `${a} : ${principale} ${fmt(v)} $ et ${nom} ${fmt(prixOkx[a])} $ (${fr(ecart, 1, true)} %)`,
           });
         }
       }
