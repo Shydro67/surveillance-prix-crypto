@@ -57,7 +57,7 @@ ENTETE_CARNETS = ["horodatage_utc", "paire", "dernier", "niveau", "meilleur_acha
 
 
 def _json(url, corps=None, timeout=10):
-    en_tetes = {"User-Agent": "surveillance-prix/1.0"}
+    en_tetes = {"User-Agent": "lecteur/1.0"}
     if corps is not None:
         en_tetes["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=json.dumps(corps).encode() if corps is not None else None,

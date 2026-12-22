@@ -25,7 +25,7 @@ FORMAT = "%Y-%m-%d %H:%M"
 
 
 def _json(url, timeout=20):
-    req = urllib.request.Request(url, headers={"User-Agent": "surveillance-prix/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "lecteur/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode())
 
