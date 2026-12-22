@@ -9,7 +9,11 @@ Depuis le 20/12/2026 :
 - deuxième source (OKX) relevée chaque minute : secours si Kraken ne répond pas, contrôle croisé avant
   une alerte de mouvement anormal, archive dans donnees/okx/AAAA-MM-JJ.csv ;
 - rattrapage automatique des trous (minutes des 12 dernières heures, heures des 29 derniers jours)
-  au démarrage de chaque tour, noté dans donnees/rattrapages.csv.
+  au démarrage de chaque tour et avant chaque relevé horaire, noté dans donnees/rattrapages.csv.
+Depuis le 22/12/2026 :
+- relevé calé sur l'horloge (3 s après chaque minute pleine) : plus de minute sautée ni écrite deux fois ;
+- alertes dans alertes.py : chutes lentes sur 48 h, une seule notification par vague, contexte chiffré ;
+- arrêt propre : un tour interrompu enregistre ses données avant de s'arrêter.
 
 Réglages secrets (GitHub Secrets, jamais dans ce fichier) :
   NTFY_TOKEN  jeton ntfy
@@ -20,16 +24,19 @@ Réglages secrets (GitHub Secrets, jamais dans ce fichier) :
 import csv
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
-from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
+import alertes
 import collectes
 import rattrapage
+from alertes import fmt
 
 ACTIFS = ["BTC", "ETH", "SOL", "BNB", "XRP", "HYPE", "JUP", "JLP", "USDC", "USDT"]
 
@@ -49,23 +56,15 @@ KRAKEN = {
 OKX = {"BTC": "BTC-USDT", "ETH": "ETH-USDT", "SOL": "SOL-USDT", "BNB": "BNB-USDT", "XRP": "XRP-USDT",
        "HYPE": "HYPE-USDT", "JUP": "JUP-USDT", "USDC": "USDC-USDT", "USDT": "USDT-USD"}
 ACTIFS_OKX = list(OKX)
-ECART_SOURCES = 1.5      # % d'écart Kraken / OKX qui est noté (2 relevés de suite, au plus 1 fois / 6 h)
-ECART_CONFIRMATION = 1.0  # une alerte de mouvement anormal part seulement si OKX est à moins de 1 % de Kraken
 JLP_MINT = "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4"
 COINGECKO = {"JLP": "jupiter-perpetuals-liquidity-provider-token", "BNB": "binancecoin",
              "HYPE": "hyperliquid", "JUP": "jupiter-exchange-solana"}
 
-# Volatilité anormale : variation en % sur 1 h et sur 15 min
-SEUIL_1H = {"BTC": 4, "ETH": 5, "SOL": 6, "BNB": 5, "XRP": 6, "HYPE": 7, "JUP": 8}  # JLP retiré le 17/12/2026 (relevé seulement) ; remettre "JLP": 3 au besoin
-SEUIL_15M = {k: round(v * 0.6, 1) for k, v in SEUIL_1H.items()}
-# Baisse rapide sur 4 h (ajoutée le 14/12) : une chute de -9 % en 8 h a déjà eu lieu.
-SEUIL_4H = {}  # désactivée le 15/12/2026 (plus de position concernée) ; remettre {"JLP": 4} au besoin
-HISTO_MIN = 250  # minutes de prix gardées en mémoire (4 h + marge)
-ECART_STABLE = 0.5  # % d'écart à 1 $ pour USDC / USDT
-PAUSE_ALERTE_MIN = 60  # pas deux alertes du même genre sur le même actif en moins d'1 h
 MARGE_REARMEMENT = 0.005  # un palier se réarme quand le prix repasse 0,5 % de l'autre côté
 
 INTERVALLE_S = 60
+DECALAGE_S = 3     # le relevé d'une minute part 3 s après la minute pleine
+ARRET = threading.Event()
 DERNIER_JLP = None
 DUREE_MAX_MIN = int(os.environ.get("DUREE_MAX_MIN", "340"))
 ICI = os.path.dirname(os.path.abspath(__file__))
@@ -75,7 +74,8 @@ D_MINUTES = os.path.join(ICI, "donnees", "minutes")  # archive : un fichier par 
 D_OKX = os.path.join(ICI, "donnees", "okx")  # archive de la deuxième source, même forme que minutes/
 F_RATTRAPAGES = os.path.join(ICI, "donnees", "rattrapages.csv")
 F_RELAIS = os.path.join(ICI, "donnees", "etat_relais.json")
-RELAIS_MAX_MIN = 30  # mémoire reprise si le tour précédent s'est arrêté il y a moins de 30 min
+F_CONTEXTE = os.path.join(ICI, "contexte_alertes.json")
+RELAIS_MAX_H = 24   # mémoire des alertes reprise si le tour précédent s'est arrêté il y a moins de 24 h
 
 
 def maintenant():
@@ -106,6 +106,13 @@ def relever_okx(usdt_kraken=None):
     return out
 
 
+def prix_kraken(t):
+    """Dernier prix échangé, ramené entre le meilleur achat et la meilleure vente du moment : sur un marché peu
+    actif (BNB, JUP), le dernier échange peut dater de plusieurs minutes et ne plus être le prix actuel."""
+    dernier, achat, vente = float(t["c"][0]), float(t["b"][0]), float(t["a"][0])
+    return min(max(dernier, achat), vente) if 0 < achat <= vente else dernier
+
+
 def relever():
     global PRIX_OKX, DE_SECOURS
     prix = {}
@@ -117,7 +124,7 @@ def relever():
         for actif, (_, noms) in KRAKEN.items():
             for n in noms:
                 if n in res:
-                    prix[actif] = float(res[n]["c"][0])
+                    prix[actif] = prix_kraken(res[n])
                     break
     except Exception as e:
         print("Kraken en panne :", e, flush=True)
@@ -244,10 +251,11 @@ def ajouter_ligne(fichier, entete, ligne):
         w.writerow(ligne)
 
 
-def noter_alerte(genre, actif, prix, detail):
+def noter_alerte(genre, actif, prix, detail, reveil=True):
     ajouter_ligne(F_ALERTES, ["horodatage_utc", "genre", "actif", "prix", "detail"],
                   [maintenant().strftime("%Y-%m-%d %H:%M"), genre, actif, prix, detail])
-    reveiller(f"Nouvelle alerte : {genre} {actif} (voir donnees/alertes.csv)")
+    if reveil:
+        reveiller(f"Nouvelle alerte : {genre} {actif} (voir donnees/alertes.csv)")
 
 
 def reveiller(texte):
@@ -266,40 +274,56 @@ def reveiller(texte):
         print("Réveil en échec :", e, flush=True)
 
 
-def sauver_relais(etat, arme, derniere_alerte, histo):
-    """Mémoire transmise au tour suivant, pour ne pas repartir à zéro toutes les 5 h 40."""
+def sauver_relais(etat, arme, vigie):
+    """Mémoire transmise au tour suivant, pour ne pas repartir à zéro toutes les 5 h 40.
+    Les prix récents n'y sont pas : ils sont relus dans l'archive à la minute."""
     try:
         with open(F_RELAIS, "w") as f:
-            json.dump({"t": time.time(), "histo": list(histo), "arme": arme,
-                       "vu": etat.get("vu", {}), "anormaux": [list(x) for x in etat.get("anormaux", set())],
-                       "derniere_alerte": {f"{a}|{g}": t for (a, g), t in derniere_alerte.items()},
+            json.dump({"t": time.time(), "arme": arme, "vu": etat.get("vu", {}), "vigie": vigie.etat(),
                        "jour": etat["jour"], "clotures": etat["clotures"],
                        "signale_b": sorted(etat["signale_b"]), "heure": etat["heure"]}, f)
     except Exception as e:
         print("Mémoire non sauvée :", e, flush=True)
 
 
-def reprendre_relais(etat, arme, derniere_alerte, histo):
+def lire_json(chemin):
     try:
-        with open(F_RELAIS) as f:
-            r = json.load(f)
+        with open(chemin, encoding="utf-8") as f:
+            return json.load(f)
     except (FileNotFoundError, ValueError):
-        return
-    if time.time() - r.get("t", 0) > RELAIS_MAX_MIN * 60:
-        return
-    for ts, pr in r.get("histo", []):
-        histo.append((ts, pr))
-    for k, v in r.get("arme", {}).items():
-        if k in arme:
-            arme[k] = v
-    etat["vu"] = r.get("vu", {})
-    etat["anormaux"] = {tuple(x) for x in r.get("anormaux", [])}
-    for k, t in r.get("derniere_alerte", {}).items():
-        a, g = k.split("|", 1)
-        derniere_alerte[(a, g)] = t
-    etat.update(jour=r.get("jour"), clotures=r.get("clotures", {}), heure=r.get("heure"),
-                signale_b=set(r.get("signale_b", [])))
-    print(f"Mémoire du tour précédent reprise ({len(histo)} relevés).", flush=True)
+        return {}
+
+
+def lire_archive(fichier):
+    """{instant: {actif: prix}} d'un fichier de l'archive à la minute ; {} s'il n'existe pas."""
+    out = {}
+    if os.path.exists(fichier):
+        with open(fichier, newline="") as f:
+            for l in csv.DictReader(f):
+                t = datetime.strptime(l.pop("horodatage_utc"), "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+                out.setdefault(t.timestamp(), {a: float(v) for a, v in l.items() if v})
+    return out
+
+
+def reprendre_relais(etat, arme):
+    """Reprend la mémoire du tour précédent et rend la vigie, avec les prix des 50 dernières heures."""
+    r = lire_json(F_RELAIS)
+    recent = time.time() - r.get("t", 0) <= RELAIS_MAX_H * 3600
+    if recent:
+        arme.update({k: v for k, v in r.get("arme", {}).items() if k in arme})
+        etat.update(vu=r.get("vu", {}), jour=r.get("jour"), clotures=r.get("clotures", {}), heure=r.get("heure"),
+                    signale_b=set(r.get("signale_b", [])))
+    vigie = alertes.Vigie(r.get("vigie") if recent else None, lire_json(F_CONTEXTE))
+    limite, n = time.time() - 50 * 3600, 0
+    for jours in (3, 2, 1, 0):
+        nom = (maintenant() - timedelta(days=jours)).strftime("%Y-%m-%d") + ".csv"
+        okx = lire_archive(os.path.join(D_OKX, nom))
+        for t, p in sorted(lire_archive(os.path.join(D_MINUTES, nom)).items()):
+            if t >= limite:
+                vigie.charger(t, p, okx.get(t))
+                n += 1
+    print(f"Mémoire du tour précédent {'reprise' if recent else 'absente'}, {n} minutes de prix relues.", flush=True)
+    return vigie
 
 
 def pousser(message):
@@ -330,24 +354,6 @@ def derniere_heure_ecrite():
         return None
 
 
-def fmt(p):
-    return f"{p:.4f}".rstrip("0").rstrip(".") if p < 10 else f"{p:.2f}"
-
-
-def prix_il_y_a(histo, minutes, actif, t):
-    """Prix le plus proche d'il y a `minutes` (au moins 80 % de la durée écoulée)."""
-    cible = t - minutes * 60
-    meilleur = None
-    for ts, pr in histo:
-        if ts > t - minutes * 60 * 0.8:
-            break
-        if actif in pr:
-            meilleur = (ts, pr[actif])
-            if ts >= cible:
-                break
-    return meilleur[1] if meilleur else None
-
-
 def main():
     os.makedirs(os.path.dirname(F_PRIX), exist_ok=True)
     if os.environ.get("GITHUB_ACTIONS") == "true" and not (os.environ.get("NTFY_TOKEN") and os.environ.get("NTFY_TOPIC")):
@@ -355,38 +361,62 @@ def main():
         return 1
     verifier_jeton_ntfy()
     if os.environ.get("GITHUB_EVENT_NAME") == "push":
-        ntfy("Surveillance des prix (re)démarrée : relevé chaque minute.", priorite="default")
+        ntfy("Surveillance des prix mise à jour et redémarrée : relevé chaque minute.", priorite="low")
     try:
         paliers = json.loads(os.environ.get("PALIERS") or "[]")
     except json.JSONDecodeError:
         paliers = []
         ntfy("Le réglage PALIERS est illisible : les paliers ne sont pas surveillés.")
     arme = {p["id"]: True for p in paliers}
-    derniere_alerte = {}
-    histo = deque()
     etat = {"echecs": 0, "aveugle": False, "heure": None, "jour": None, "clotures": {}, "signale_b": set()}
-    reprendre_relais(etat, arme, derniere_alerte, histo)
     rattrapage.tout(ACTIFS, KRAKEN)
+    collectes.compresser()
     pousser("Rattrapage des trous du relevé")  # sans effet s'il n'y avait rien à rattraper
+    vigie = reprendre_relais(etat, arme)
     etat["heure"] = derniere_heure_ecrite() or etat["heure"]  # jamais deux lignes pour la même heure
-    debut = time.time()
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, lambda *_: ARRET.set())
+    fin = time.time() + DUREE_MAX_MIN * 60
+    une_fois = bool(os.environ.get("UNE_FOIS"))
+    # première minute pas encore relevée (le tour précédent a pu écrire la minute en cours)
+    minute = time.time() // INTERVALLE_S * INTERVALLE_S + (0 if une_fois else INTERVALLE_S)
 
-    while time.time() - debut < DUREE_MAX_MIN * 60:
-        t = time.time()
+    while minute < fin and not ARRET.is_set():
+        if ARRET.wait(max(0, minute + DECALAGE_S - time.time())):
+            break
         try:
-            tour(t, paliers, arme, derniere_alerte, histo, etat)
+            tour(minute, paliers, arme, vigie, etat)
         except Exception as e:
             print("Erreur dans un tour :", e, flush=True)
-        if os.environ.get("UNE_FOIS"):
+        if une_fois:
             break
-        time.sleep(max(1, INTERVALLE_S - (time.time() - t)))
-    sauver_relais(etat, arme, derniere_alerte, histo)
+        suivante = max(minute + INTERVALLE_S, time.time() // INTERVALLE_S * INTERVALLE_S)
+        if suivante > minute + INTERVALLE_S:
+            print(f"Tour trop long : {int((suivante - minute) // INTERVALLE_S) - 1} minute(s) sautée(s).", flush=True)
+        minute = suivante
+    if ARRET.is_set():
+        print("Arrêt demandé : enregistrement avant de quitter.", flush=True)
+    sauver_relais(etat, arme, vigie)
     pousser("Mémoire pour le tour suivant")
     return 0
 
 
-def tour(t, paliers, arme, derniere_alerte, histo, etat):
+def tour(t, paliers, arme, vigie, etat):
+    """Relevé et contrôles d'une minute ; `t` est la minute pleine, qui date tout ce qui est écrit."""
     prix = relever()
+    quand = datetime.fromtimestamp(t, timezone.utc)
+    horodatage, jour = quand.strftime("%Y-%m-%d %H:%M"), quand.strftime("%Y-%m-%d")
+
+    # Archive à la minute (ajoutée le 14/12/2026) : plus hauts et plus bas exacts, prix à la minute pour
+    # la comptabilité. Écrite avant tout le reste, enregistrée avec le relevé horaire (pas de poussée en plus).
+    if prix:
+        os.makedirs(D_MINUTES, exist_ok=True)
+        ajouter_ligne(os.path.join(D_MINUTES, jour + ".csv"), ["horodatage_utc"] + ACTIFS,
+                      [horodatage] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
+        if PRIX_OKX:
+            os.makedirs(D_OKX, exist_ok=True)
+            ajouter_ligne(os.path.join(D_OKX, jour + ".csv"), ["horodatage_utc"] + ACTIFS_OKX,
+                          [horodatage] + [fmt(PRIX_OKX[a]) if a in PRIX_OKX else "" for a in ACTIFS_OKX])
 
     # Panne des sources
     if len(prix) < len(ACTIFS) // 2:
@@ -399,10 +429,6 @@ def tour(t, paliers, arme, derniere_alerte, histo, etat):
         if etat["aveugle"]:
             ntfy("Les sources de prix répondent de nouveau.", priorite="default")
         etat["echecs"], etat["aveugle"] = 0, False
-
-    histo.append((t, prix))
-    while histo and histo[0][0] < t - HISTO_MIN * 60:
-        histo.popleft()
 
     # Paliers
     for p in paliers:
@@ -427,7 +453,6 @@ def tour(t, paliers, arme, derniere_alerte, histo, etat):
                 arme[p["id"]] = True
 
     # Candidat B du fil Trading : prix <= 80 % de la clôture de la veille (sans alerte téléphone)
-    jour = maintenant().strftime("%Y-%m-%d")
     if jour != etat["jour"]:
         etat["jour"], etat["clotures"], etat["signale_b"] = jour, clotures_veille(), set()
     for a, c in etat["clotures"].items():
@@ -436,89 +461,37 @@ def tour(t, paliers, arme, derniere_alerte, histo, etat):
             noter_alerte("trading_b", a, fmt(prix[a]), f"{a} <= 80 % de la cloture de la veille ({fmt(c)} $)")
             pousser(f"Info trading B {a}")
 
-    # Volatilité anormale
-    nouvelles = []
-    for a in ACTIFS:
-        if a not in prix:
-            continue
-        v = prix[a]
-        if a in ("USDC", "USDT"):
-            ecart = (v - 1) * 100
-            if abs(ecart) >= ECART_STABLE:
-                nouvelles.append((a, "decrochage", f"{a} à {v:.4f} $ ({ecart:+.2f} % du dollar)", v))
-            continue
-        for minutes, seuils in ((240, SEUIL_4H), (60, SEUIL_1H), (15, SEUIL_15M)):
-            if a not in seuils:
-                continue
-            ancien = prix_il_y_a(histo, minutes, a, t)
-            if not ancien:
-                continue
-            var = (v / ancien - 1) * 100
-            if abs(var) >= seuils[a]:
-                nouvelles.append((a, "volatilite",
-                                  f"{a} {var:+.1f} % en {minutes} min ({fmt(ancien)} -> {fmt(v)} $)", v))
-                break
-    # Écart entre les deux sources (noté sans alerte téléphone : 2 relevés de suite, 1 fois / 6 h par actif)
-    for a, o in PRIX_OKX.items():
-        if a in prix and a not in DE_SECOURS and a not in ("USDC", "USDT"):
-            ecart = (prix[a] / o - 1) * 100
-            if abs(ecart) >= ECART_SOURCES:
-                nouvelles.append((a, "ecart_sources",
-                                  f"{a} : Kraken {fmt(prix[a])} $ et OKX {fmt(o)} $ ({ecart:+.1f} %)", prix[a]))
-    avant = etat.get("anormaux", set())
-    etat["anormaux"] = {(a, g) for a, g, _, _ in nouvelles}
-    for a, genre, texte, v in nouvelles:
-        cle = (a, genre)
-        if cle not in avant:  # attendre un 2e relevé de suite
-            continue
-        if genre == "ecart_sources":
-            if t - derniere_alerte.get(cle, 0) >= 6 * 3600:
-                derniere_alerte[cle] = t
-                noter_alerte(genre, a, fmt(v), texte)
-                pousser(f"Ecart entre sources {a}")
-            continue
-        if t - derniere_alerte.get(cle, 0) < PAUSE_ALERTE_MIN * 60:
-            continue
-        if genre == "volatilite" and a in PRIX_OKX and a not in DE_SECOURS \
-                and abs(v / PRIX_OKX[a] - 1) * 100 > ECART_CONFIRMATION:
-            print(f"Mouvement {a} non confirmé par la deuxième source : pas d'alerte.", flush=True)
-            continue
-        derniere_alerte[cle] = t
-        ntfy("Mouvement anormal : " + texte)
-        noter_alerte(genre, a, fmt(v), texte)
-        pousser(f"Alerte {genre} {a}")
-
-    # Archive à la minute (ajoutée le 14/12/2026) : plus hauts et plus bas exacts, prix à la minute pour
-    # la comptabilité. Enregistrée avec le relevé horaire (pas de poussée en plus).
-    if prix:
-        m = maintenant()
-        os.makedirs(D_MINUTES, exist_ok=True)
-        ajouter_ligne(os.path.join(D_MINUTES, m.strftime("%Y-%m-%d") + ".csv"), ["horodatage_utc"] + ACTIFS,
-                      [m.strftime("%Y-%m-%d %H:%M")] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
-
-        if PRIX_OKX:
-            os.makedirs(D_OKX, exist_ok=True)
-            ajouter_ligne(os.path.join(D_OKX, m.strftime("%Y-%m-%d") + ".csv"), ["horodatage_utc"] + ACTIFS_OKX,
-                          [m.strftime("%Y-%m-%d %H:%M")] + [fmt(PRIX_OKX[a]) if a in PRIX_OKX else ""
-                                                            for a in ACTIFS_OKX])
+    # Mouvements anormaux (alertes.py) : une seule notification et un seul réveil par minute
+    nouvelles = vigie.examiner(t, prix, PRIX_OKX, DE_SECOURS)
+    if nouvelles:
+        texte, priorite = alertes.message(nouvelles)
+        if texte:
+            ntfy(texte, priorite=priorite)
+        for a in nouvelles:
+            noter_alerte(a.genre, a.actif, fmt(a.prix), a.texte, reveil=False)
+        a_signaler = [f"{a.genre} {a.actif}" for a in nouvelles if a.genre != "hausse_48h"]
+        if a_signaler:
+            reveiller("Nouvelle alerte : " + ", ".join(a_signaler) + " (voir donnees/alertes.csv)")
+        pousser("Alerte " + ", ".join(f"{a.genre} {a.actif}" for a in nouvelles))
 
     # Collectes de marché (carnets Hyperliquid, fortes baisses Kraken) : jamais bloquantes
     suivi = ""
     try:
-        suivi = collectes.tout(maintenant().strftime("%Y-%m-%d %H:%M"))
+        suivi = collectes.tout(horodatage)
     except Exception as e:
         print("Collectes en échec :", e, flush=True)
 
     # Relevé horaire
-    heure = maintenant().strftime("%Y-%m-%d %H:00")
+    heure = quand.strftime("%Y-%m-%d %H:00")
     if heure != etat["heure"] and prix:
         etat["heure"] = heure
         ajouter_ligne(F_PRIX, ["horodatage_utc"] + ACTIFS,
                       [heure] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
+        rattrapage.tout(ACTIFS, KRAKEN)
         pousser(f"Prix {heure}")
 
-    print(maintenant().strftime("%H:%M"), " ".join(f"{a}={fmt(prix[a])}" for a in ACTIFS if a in prix),
-          f"| okx={len(PRIX_OKX)}", suivi, flush=True)
+    print(horodatage[11:], " ".join(f"{a}={fmt(prix[a])}" for a in ACTIFS if a in prix),
+          f"| okx={len(PRIX_OKX)}", suivi, f"| {time.time() - t:.0f} s", flush=True)
 
 
 if __name__ == "__main__":

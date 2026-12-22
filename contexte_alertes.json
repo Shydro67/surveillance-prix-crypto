@@ -1,0 +1,177 @@
+{
+ "source": "rejeu de alertes.py sur les prix à la minute de Binance, 01/01/2022 au 20/12/2026 (calculé le 22/12/2026)",
+ "volatilite": {
+  "BTC": {
+   "baisse": {
+    "cas": 96,
+    "plus_haut_24h_pct": 65,
+    "mediane_24h_pct": 1.0,
+    "encore_5pct_plus_bas_24h_pct": 25
+   },
+   "hausse": {
+    "cas": 103,
+    "plus_haut_24h_pct": 51,
+    "mediane_24h_pct": 0.3,
+    "encore_5pct_plus_bas_24h_pct": 29
+   }
+  },
+  "ETH": {
+   "baisse": {
+    "cas": 135,
+    "plus_haut_24h_pct": 64,
+    "mediane_24h_pct": 1.9,
+    "encore_5pct_plus_bas_24h_pct": 36
+   },
+   "hausse": {
+    "cas": 130,
+    "plus_haut_24h_pct": 54,
+    "mediane_24h_pct": 0.7,
+    "encore_5pct_plus_bas_24h_pct": 36
+   }
+  },
+  "SOL": {
+   "baisse": {
+    "cas": 161,
+    "plus_haut_24h_pct": 61,
+    "mediane_24h_pct": 1.6,
+    "encore_5pct_plus_bas_24h_pct": 55
+   },
+   "hausse": {
+    "cas": 210,
+    "plus_haut_24h_pct": 56,
+    "mediane_24h_pct": 1.1,
+    "encore_5pct_plus_bas_24h_pct": 58
+   }
+  },
+  "BNB": {
+   "baisse": {
+    "cas": 82,
+    "plus_haut_24h_pct": 67,
+    "mediane_24h_pct": 2.4,
+    "encore_5pct_plus_bas_24h_pct": 34
+   },
+   "hausse": {
+    "cas": 77,
+    "plus_haut_24h_pct": 52,
+    "mediane_24h_pct": 0.5,
+    "encore_5pct_plus_bas_24h_pct": 32
+   }
+  },
+  "XRP": {
+   "baisse": {
+    "cas": 139,
+    "plus_haut_24h_pct": 70,
+    "mediane_24h_pct": 2.9,
+    "encore_5pct_plus_bas_24h_pct": 43
+   },
+   "hausse": {
+    "cas": 170,
+    "plus_haut_24h_pct": 55,
+    "mediane_24h_pct": 0.5,
+    "encore_5pct_plus_bas_24h_pct": 48
+   }
+  }
+ },
+ "chute_48h": {
+  "BTC": {
+   "12": {
+    "cas": 27,
+    "plus_haut_24h_pct": 70,
+    "mediane_24h_pct": 1.3,
+    "encore_5pct_plus_bas_24h_pct": 41
+   },
+   "18": {
+    "cas": 6,
+    "plus_haut_24h_pct": 33,
+    "mediane_24h_pct": -1.9,
+    "encore_5pct_plus_bas_24h_pct": 50
+   },
+   "8": {
+    "cas": 87,
+    "plus_haut_24h_pct": 47,
+    "mediane_24h_pct": -0.1,
+    "encore_5pct_plus_bas_24h_pct": 23
+   }
+  },
+  "ETH": {
+   "12": {
+    "cas": 60,
+    "plus_haut_24h_pct": 53,
+    "mediane_24h_pct": 0.7,
+    "encore_5pct_plus_bas_24h_pct": 42
+   },
+   "18": {
+    "cas": 20,
+    "plus_haut_24h_pct": 80,
+    "mediane_24h_pct": 5.3,
+    "encore_5pct_plus_bas_24h_pct": 45
+   },
+   "25": {
+    "cas": 6,
+    "plus_haut_24h_pct": 83,
+    "mediane_24h_pct": 8.4,
+    "encore_5pct_plus_bas_24h_pct": 67
+   }
+  },
+  "SOL": {
+   "14": {
+    "cas": 86,
+    "plus_haut_24h_pct": 57,
+    "mediane_24h_pct": 1.0,
+    "encore_5pct_plus_bas_24h_pct": 45
+   },
+   "20": {
+    "cas": 24,
+    "plus_haut_24h_pct": 71,
+    "mediane_24h_pct": 4.3,
+    "encore_5pct_plus_bas_24h_pct": 58
+   },
+   "30": {
+    "cas": 7,
+    "plus_haut_24h_pct": 43,
+    "mediane_24h_pct": -3.7,
+    "encore_5pct_plus_bas_24h_pct": 57
+   }
+  },
+  "BNB": {
+   "12": {
+    "cas": 46,
+    "plus_haut_24h_pct": 70,
+    "mediane_24h_pct": 2.8,
+    "encore_5pct_plus_bas_24h_pct": 35
+   },
+   "18": {
+    "cas": 13,
+    "plus_haut_24h_pct": 62,
+    "mediane_24h_pct": 4.1,
+    "encore_5pct_plus_bas_24h_pct": 85
+   },
+   "8": {
+    "cas": 112,
+    "plus_haut_24h_pct": 55,
+    "mediane_24h_pct": 0.6,
+    "encore_5pct_plus_bas_24h_pct": 31
+   }
+  },
+  "XRP": {
+   "14": {
+    "cas": 59,
+    "plus_haut_24h_pct": 66,
+    "mediane_24h_pct": 2.8,
+    "encore_5pct_plus_bas_24h_pct": 46
+   },
+   "20": {
+    "cas": 22,
+    "plus_haut_24h_pct": 82,
+    "mediane_24h_pct": 7.8,
+    "encore_5pct_plus_bas_24h_pct": 68
+   },
+   "30": {
+    "cas": 6,
+    "plus_haut_24h_pct": 100,
+    "mediane_24h_pct": 26.6,
+    "encore_5pct_plus_bas_24h_pct": 50
+   }
+  }
+ }
+}

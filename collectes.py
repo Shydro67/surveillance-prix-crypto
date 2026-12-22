@@ -11,6 +11,7 @@
 Données publiques de marché uniquement. Une panne d'une collecte n'arrête jamais le relevé des prix.
 """
 import csv
+import gzip
 import json
 import os
 import time
@@ -45,6 +46,7 @@ BAISSE_FORTE = float(os.environ.get("BAISSE_FORTE", "-20"))    # % sous l'ouvert
 SUIVI_APRES_H = 72
 NIVEAU = 1 + BAISSE_FORTE / 100   # niveau de référence du carnet, en part de l'ouverture
 CARNETS_MAX = 12                  # carnets lus par minute au plus (limite de Kraken)
+GARDE_CSV_J = 30                  # au-delà, un fichier de donnees/hip3/ est compressé en .csv.gz
 
 ENTETE_HIP3 = ["horodatage_utc", "marche", "achat", "taille_achat", "vente", "taille_vente"]
 ENTETE_CHUTES = ["horodatage_utc", "paire", "dernier", "achat", "taille_achat", "vente", "taille_vente",
@@ -178,6 +180,33 @@ def chutes(horodatage):
         with open(F_ETAT, "w") as f:
             json.dump({"suivi_jusqu": suivi, "volumes": volumes}, f)
     return len(lignes), len(carnets)
+
+
+def compresser(jours=GARDE_CSV_J):
+    """Compresse les vieux fichiers de carnets Hyperliquid (AAAA-MM-JJ.csv -> .csv.gz) ; rien n'est perdu."""
+    if not os.path.isdir(D_HIP3):
+        return 0
+    limite = datetime.fromtimestamp(time.time() - jours * 86400, timezone.utc).strftime("%Y-%m-%d")
+    n = 0
+    for nom in sorted(os.listdir(D_HIP3)):
+        if not nom.endswith(".csv") or nom[:10] >= limite:
+            continue
+        fichier = os.path.join(D_HIP3, nom)
+        try:
+            with open(fichier, "rb") as f:
+                brut = f.read()
+            with open(fichier + ".gz", "wb") as f, gzip.GzipFile(filename="", fileobj=f, mode="wb", mtime=0) as g:
+                g.write(brut)
+            with gzip.open(fichier + ".gz", "rb") as g:
+                if g.read() != brut:
+                    raise ValueError("relecture différente")
+            os.remove(fichier)
+            n += 1
+        except Exception as e:
+            print("Compression en échec :", nom, e, flush=True)
+    if n:
+        print(f"Carnets Hyperliquid : {n} fichier(s) de plus de {jours} jours compressé(s).", flush=True)
+    return n
 
 
 def tout(horodatage=None):

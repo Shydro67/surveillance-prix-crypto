@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["*.py", ".github/workflows/**"]
+    paths: ["*.py", "contexte_alertes.json", ".github/workflows/**"]
 
 concurrency:
   group: surveillance
@@ -39,7 +39,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # un tour resté en file d'attente part d'un ancien commit : repartir du dernier état
           git fetch -q origin "${{ github.ref_name }}" && git reset -q --hard FETCH_HEAD
-          python surveiller.py
+          exec python surveiller.py   # exec : le script reçoit lui-même la demande d'arrêt et enregistre avant de quitter
         # sans les Secrets, le script s'arrête en erreur et la chaîne ne repart pas
       - name: Passer le relais au tour suivant
         if: success()
