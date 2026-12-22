@@ -22,6 +22,8 @@ Réglages secrets (GitHub Secrets, jamais dans ce fichier) :
               [{"id":"P1","actif":"JLP","sens":"<=","prix":3.05,"texte":"..."}]
 """
 import csv
+import glob
+import hashlib
 import json
 import os
 import signal
@@ -346,6 +348,18 @@ def pousser(message):
         print("git en échec :", e, flush=True)
 
 
+def empreinte_code():
+    """Empreinte des scripts et du réglage des alertes, pour repérer une nouvelle version arrivée du dépôt."""
+    h = hashlib.md5()
+    for chemin in sorted(glob.glob(os.path.join(ICI, "*.py"))) + [os.path.join(ICI, "contexte_alertes.json")]:
+        with open(chemin, "rb") as f:
+            h.update(f.read())
+    return h.hexdigest()
+
+
+CODE = empreinte_code()                        # la version en marche
+
+
 def derniere_heure_ecrite():
     """Dernière heure déjà notée dans le relevé horaire (pour ne pas l'écrire deux fois après un relais)."""
     try:
@@ -491,6 +505,9 @@ def tour(t, paliers, arme, vigie, etat):
                       [heure] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
         rattrapage.tout(ACTIFS, KRAKEN)
         pousser(f"Prix {heure}")
+        if empreinte_code() != CODE:           # l'enregistrement vient de ramener une nouvelle version du script
+            print("Nouvelle version du script : place au tour suivant.", flush=True)
+            ARRET.set()
 
     print(horodatage[11:], " ".join(f"{a}={fmt(prix[a])}" for a in ACTIFS if a in prix),
           f"| okx={len(PRIX_OKX)}", suivi, f"| {time.time() - t:.0f} s", flush=True)
