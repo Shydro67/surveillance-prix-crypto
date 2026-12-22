@@ -385,7 +385,7 @@ def main():
         ntfy("Le réglage PALIERS est illisible : les paliers ne sont pas surveillés.")
     arme = {p["id"]: True for p in paliers}
     etat = {"echecs": 0, "aveugle": False, "heure": None, "jour": None, "clotures": {}, "signale_b": set()}
-    rattrapage.tout(ACTIFS, KRAKEN)
+    rattrapage.tout(ACTIFS, KRAKEN, OKX, demarrage=True)
     collectes.compresser()
     pousser("Rattrapage des trous du relevé")  # sans effet s'il n'y avait rien à rattraper
     vigie = reprendre_relais(etat, arme)
@@ -503,7 +503,7 @@ def tour(t, paliers, arme, vigie, etat):
         etat["heure"] = heure
         ajouter_ligne(F_PRIX, ["horodatage_utc"] + ACTIFS,
                       [heure] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
-        rattrapage.tout(ACTIFS, KRAKEN)
+        rattrapage.tout(ACTIFS, KRAKEN, OKX)
         pousser(f"Prix {heure}")
         if empreinte_code() != CODE:           # l'enregistrement vient de ramener une nouvelle version du script
             print("Nouvelle version du script : place au tour suivant.", flush=True)

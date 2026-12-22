@@ -1,0 +1,3 @@
+# deux enregistrements qui ajoutent des lignes au même CSV : garder les deux, jamais de conflit
+donnees/**/*.csv merge=union
+donnees/*.csv merge=union

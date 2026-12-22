@@ -9,7 +9,8 @@ Script sans IA qui tourne sur GitHub Actions, même ordinateur éteint. Données
 2. Cherche les mouvements anormaux (`alertes.py`) et prévient par une notification, au plus une par minute.
 3. Note les carnets d'ordres de 24 marchés Hyperliquid et les très fortes baisses sur Kraken (`collectes.py`).
 
-Chaque heure : comble les trous (`rattrapage.py`), note le prix de l'heure et enregistre tout dans le dépôt.
+Chaque heure : comble les trous (`rattrapage.py`), note le prix de l'heure et enregistre tout dans le dépôt. Au démarrage
+d'un tour, les trous des 29 derniers jours sont comblés aussi : une panne de plusieurs jours ne laisse pas de minute vide.
 
 ## Alertes
 
