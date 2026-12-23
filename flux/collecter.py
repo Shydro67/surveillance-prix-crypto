@@ -15,6 +15,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | etales | 1 min | Hyperliquid : ordres étalés (TWAP) qui viennent d'être lancés (`x`) et ceux vus arrêtés (`fin`) |
 | parole | 1 min | Hyperliquid : pour chaque ordre étalé neuf, part de ses anciennes annonces que le même compte a vraiment exécutée |
 | cow | 1 min | CoW Swap (Ethereum) : ordres étalés d'un seul jeton contre dollars, ETH ou BTC, qui viennent d'être annoncés (`x`) ou annulés (`fin`) |
+| petit | à chaque gros achat | CoW Swap : ce que rendrait un achat de 1 000 $ fait 5 minutes après l'annonce d'un achat étalé d'au moins 20 000 $, puis revendu à la fin prévue |
 | prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure |
 | prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid |
 | updown | 2 par min | Polymarket : ce que coûte la hausse ou la baisse de 7 cryptos sur les marchés de 5 et 15 minutes en cours, à la seconde 10 et à la seconde 20 |
@@ -31,6 +32,11 @@ parole : une ligne de `x` = [numéro de l'ordre (celui de `etales`), part, nombr
 cow : une ligne de `x` = [heure du bloc de l'annonce en ms, sigle du jeton, sens (1 achat, -1 vente), taille en dollars, durée prévue en
 minutes, numéro, rapport]. `rapport` compare le prix limite de l'ordre au prix du même sigle chez Binance, sinon Hyperliquid, sinon Gate
 (1 : prix du marché, 0,01 : aucune protection) ; loin de 1, c'est souvent un autre jeton du même nom. null : sigle introuvable partout.
+
+petit : montants demandés à CoW Swap, frais de réseau déduits ; aucun ordre n'est envoyé. `quoi` = achat : `n` numéro (celui de `cow`), `jeton`
+adresse du jeton, `usd` taille de l'ordre annoncé, `annonce` et `fin` en secondes (revente à la fin prévue, au moins 65 minutes et au plus
+72 heures après l'annonce), `recu` quantité brute de jetons pour 1 000 $, `retour` dollars rendus par une revente immédiate, `eth` prix de
+l'ETH. vente : `rend` dollars rendus à la fin, `eth`. rate : `etape` (achat ou vente) jamais obtenue, et la dernière erreur.
 
 updown : `x` = {« BTC5 » (crypto et durée du marché en cours) : [hausse pour 5 $, 25 $, 100 $, baisse pour 5 $, 25 $, 100 $]}, prix moyen d'une part
 en montant le carnet de vente, null s'il est trop court. `lu` : heure exacte de la lecture. Le départ du marché s'en déduit (multiple de sa durée).
@@ -442,6 +448,71 @@ def ligne_cow(plan, jetons, prix):
     return [plan["ts"] * 1000, sigle, sens, round(taille), round(plan["duree"] / 60), plan["numero"], p and float(f"{rapport:.3g}")]
 
 
+COURS_COW = "https://api.cow.fi/mainnet/api/v1/quote"
+USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+MISE = 1000
+_petits = {"suivis": {}, "vus": []}     # suivis : numéro -> achat simulé à faire, puis à revendre ; vus : derniers numéros déjà pris en compte
+
+
+def echange(vend, achete, quantite):
+    """Quantité reçue pour cet échange d'après CoW Swap, frais de réseau déduits. C'est une demande de prix : aucun ordre n'est envoyé."""
+    return int(lire(COURS_COW, {"sellToken": vend, "buyToken": achete, "from": "0x" + "1".rjust(40, "0"), "kind": "sell",
+                                "sellAmountBeforeFee": str(quantite), "priceQuality": "optimal", "validFor": 1800,
+                                "signingScheme": "eip712", "onchainOrder": False}, delai=25)["quote"]["buyAmount"])
+
+
+def suivre(plan, ligne):
+    """Retient un achat annoncé d'au moins 20 000 $ sur au moins 30 minutes, vu moins d'une heure après son annonce."""
+    _, sigle, sens, taille, minutes, n, _ = ligne
+    if sens == 1 and taille >= 20000 and minutes >= 30 and time.time() - plan["ts"] < 3600 and n not in _petits["vus"]:
+        _petits["vus"] = _petits["vus"][-199:] + [n]
+        _petits["suivis"][n] = {"jeton": "0x" + plan["achete"], "sigle": sigle, "usd": taille, "annonce": plan["ts"],
+                                "fin": plan["ts"] + min(max(plan["fin"] - plan["ts"], 3900), 72 * 3600)}
+
+
+def petits():
+    suivis, r = _petits["suivis"], []
+    for n, s in list(suivis.items()):
+        maintenant, achat = time.time(), "recu" not in s
+        if n not in suivis or maintenant < (s["annonce"] + 300 if achat else s["fin"]) or maintenant < s.get("pause", 0):
+            continue
+        s["pause"] = maintenant + 240            # nouvel essai quatre minutes après une panne, et jamais deux tours sur le même achat
+        try:
+            if achat:
+                recu = echange(USDC, s["jeton"], MISE * 10 ** 6)
+                fait = {"quoi": "achat", "n": n, **{k: s[k] for k in ("jeton", "sigle", "usd", "annonce", "fin")},
+                        "recu": str(recu), "retour": round(echange(s["jeton"], USDC, recu) / 1e6, 2)}
+            else:
+                fait = {"quoi": "vente", "n": n, "rend": round(echange(s["jeton"], USDC, int(s["recu"])) / 1e6, 2)}
+            fait["eth"] = float(lire("https://data-api.binance.vision/api/v3/ticker/price?symbol=ETHUSDT")["price"])
+            r.append({"g": "petit", **fait})
+            if achat:
+                s.update(recu=fait["recu"], pause=0)
+            else:
+                del suivis[n]
+        except Exception as e:
+            if maintenant > (s["annonce"] + 3600 if achat else s["fin"] + 86400):
+                del suivis[n]
+                r.append({"g": "petit", "quoi": "rate", "n": n, "etape": "achat" if achat else "vente", "erreur": f"{type(e).__name__} {e}"[:120]})
+    return r
+
+
+def garder(dossier):
+    """Achats simulés encore ouverts, gardés à côté du relevé : le tour suivant les reprend."""
+    chemin = os.path.join(dossier, "petits.json")
+    with open(chemin + ".tmp", "w") as f:
+        f.write(json.dumps(_petits, separators=(",", ":")))
+    os.replace(chemin + ".tmp", chemin)
+
+
+def reprendre(dossier):
+    try:
+        with open(os.path.join(dossier, "petits.json")) as f:
+            _petits.update(json.load(f))
+    except (FileNotFoundError, ValueError):      # premier tour, ou fichier illisible : on repart de rien
+        pass
+
+
 def cow():
     maintenant = time.time()
     dernier = int(ethereum(("eth_blockNumber",))[0], 16)
@@ -454,7 +525,11 @@ def cow():
     x = []
     if seuls:
         prix = prix_sigles({jetons[a][0] for _, p in seuls for a in (p["vend"], p["achete"]) if a not in BASES})
-        x = [ligne_cow(p, jetons, prix) for _, p in seuls if not premier or maintenant - p["ts"] < 900]
+        for _, p in seuls:
+            ligne = ligne_cow(p, jetons, prix)
+            suivre(p, ligne)
+            if not premier or maintenant - p["ts"] < 900:
+                x.append(ligne)
         for (j, p), empreinte in zip(seuls, ethereum(*[lecture(PLANS, "0x5500079d" + j["data"][2:]) for j, _ in seuls])):
             _cow["ouverts"][p["numero"]] = (p["fin"], j["topics"][1][2:], empreinte[2:])
     _cow["bloc"] = max(dernier, _cow["bloc"])
@@ -521,7 +596,7 @@ def taches(minute):
     """(nom, fonction, arguments) à faire à cette minute."""
     l = [(f"carnet {p} {a}", carnet, (p, a)) for p in PLACES for a in ACTIFS]
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
-    l += [("etales", etales, ()), ("parole", parole, ()), ("cow", cow, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz")),
+    l += [("etales", etales, ()), ("parole", parole, ()), ("cow", cow, ()), ("petits", petits, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz")),
           ("updown", updown, ())]
     if minute % 5 == 0:
         l += [("contrats", contrats, ())]
@@ -561,10 +636,11 @@ def main(duree, dossier):
     signal.signal(signal.SIGTERM, lambda *_: arret.update(demande=True))
     lents, rapides = ThreadPoolExecutor(3), ThreadPoolExecutor(12)
     en_cours, ecrit = [], time.time()
+    reprendre(dossier)
     while time.time() < fin and not arret["demande"]:
         minute = int(time.time() // 60)
         for t in taches(minute % 60):
-            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "parole", "cow", "prix1m", "updown")) else lents).submit(executer, t))
+            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "parole", "cow", "petits", "prix1m", "updown")) else lents).submit(executer, t))
         while int(time.time() // 60) == minute and time.time() < fin and not arret["demande"]:
             time.sleep(0.5)
         finis = [f for f in en_cours if f.done()]
@@ -572,9 +648,11 @@ def main(duree, dossier):
         tampon += [l for f in finis for l in f.result()]
         if tampon and time.time() - ecrit > 290:
             ecrire(dossier, tampon)
+            garder(dossier)
             tampon, ecrit = [], time.time()
     tampon += [l for f in en_cours for l in f.result()]
     ecrire(dossier, tampon)
+    garder(dossier)
 
 
 if __name__ == "__main__":
