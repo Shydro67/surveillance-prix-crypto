@@ -119,6 +119,22 @@ class Flux(unittest.TestCase):
             c.lire = avant
         self.assertIsNone(c.prix_obtenu([[100.0, 1]], 5000))
 
+    def test_prix_des_sigles_sur_trois_places(self):
+        demandes = []
+        def lire(url, corps=None, **k):
+            demandes.append(url)
+            if "binance" in url:
+                return [{"symbol": "AAVEUSDT", "price": "100"}]
+            return {"kPEPE": "0.02"} if corps else [{"currency_pair": "SAFE_USDT", "last": "0.05"}, {"currency_pair": "AAVE_USDT", "last": "9"},
+                                                    {"currency_pair": "VIDE_USDT", "last": ""}, {"currency_pair": "SAFE_ETH", "last": "1"}]
+        avant, c.lire = c.lire, lire
+        try:
+            self.assertEqual(c.prix_sigles({"AAVE"}), {"AAVE": 100.0})                             # une seule place suffit
+            self.assertEqual(len(demandes), 1)
+            self.assertEqual(c.prix_sigles({"AAVE", "SAFE"}), {"AAVE": 100.0, "PEPE": 0.02 / 1000, "SAFE": 0.05})
+        finally:
+            c.lire = avant
+
     def test_ordres_annonces_sur_cow(self):
         mot = lambda x: (x if isinstance(x, str) else f"{x:x}").rjust(64, "0")
         usdt, jeton = "dac17f958d2ee523a2206206994597c13d831ec7", "ab" * 20
