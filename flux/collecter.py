@@ -37,6 +37,7 @@ petit : montants demandés à CoW Swap, frais de réseau déduits ; aucun ordre 
 adresse du jeton, `usd` taille de l'ordre annoncé, `annonce` et `fin` en secondes (revente à la fin prévue, au moins 65 minutes et au plus
 72 heures après l'annonce), `recu` quantité brute de jetons pour 1 000 $, `retour` dollars rendus par une revente immédiate, `eth` prix de
 l'ETH. vente : `rend` dollars rendus à la fin, `eth`. rate : `etape` (achat ou vente) jamais obtenue, et la dernière erreur.
+Tous ces achats, ouverts (`suivis`) et finis (`finis`), sont aussi dans un seul petit fichier : DOSSIER/petits.json.
 
 updown : `x` = {« BTC5 » (crypto et durée du marché en cours) : [hausse pour 5 $, 25 $, 100 $, baisse pour 5 $, 25 $, 100 $]}, prix moyen d'une part
 en montant le carnet de vente, null s'il est trop court. `lu` : heure exacte de la lecture. Le départ du marché s'en déduit (multiple de sa durée).
@@ -451,7 +452,7 @@ def ligne_cow(plan, jetons, prix):
 COURS_COW = "https://api.cow.fi/mainnet/api/v1/quote"
 USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
 MISE = 1000
-_petits = {"suivis": {}, "vus": []}     # suivis : numéro -> achat simulé à faire, puis à revendre ; vus : derniers numéros déjà pris en compte
+_petits = {"suivis": {}, "finis": [], "vus": []}   # suivis : numéro -> achat simulé à faire, puis à revendre ; vus : derniers numéros déjà pris en compte
 
 
 def echange(vend, achete, quantite):
@@ -473,32 +474,31 @@ def suivre(plan, ligne):
 def petits():
     suivis, r = _petits["suivis"], []
     for n, s in list(suivis.items()):
-        maintenant, achat = time.time(), "recu" not in s
-        if n not in suivis or maintenant < (s["annonce"] + 300 if achat else s["fin"]) or maintenant < s.get("pause", 0):
+        maintenant, etape = time.time(), "vente" if "recu" in s else "achat"
+        if n not in suivis or maintenant < (s["annonce"] + 300 if etape == "achat" else s["fin"]) or maintenant < s.get("pause", 0):
             continue
         s["pause"] = maintenant + 240            # nouvel essai quatre minutes après une panne, et jamais deux tours sur le même achat
         try:
-            if achat:
+            if etape == "achat":
                 recu = echange(USDC, s["jeton"], MISE * 10 ** 6)
-                fait = {"quoi": "achat", "n": n, **{k: s[k] for k in ("jeton", "sigle", "usd", "annonce", "fin")},
-                        "recu": str(recu), "retour": round(echange(s["jeton"], USDC, recu) / 1e6, 2)}
+                fait = {"recu": str(recu), "retour": round(echange(s["jeton"], USDC, recu) / 1e6, 2)}
             else:
-                fait = {"quoi": "vente", "n": n, "rend": round(echange(s["jeton"], USDC, int(s["recu"])) / 1e6, 2)}
-            fait["eth"] = float(lire("https://data-api.binance.vision/api/v3/ticker/price?symbol=ETHUSDT")["price"])
-            r.append({"g": "petit", **fait})
-            if achat:
-                s.update(recu=fait["recu"], pause=0)
-            else:
-                del suivis[n]
+                fait = {"rend": round(echange(s["jeton"], USDC, int(s["recu"])) / 1e6, 2)}
+            eth = float(lire("https://data-api.binance.vision/api/v3/ticker/price?symbol=ETHUSDT")["price"])
         except Exception as e:
-            if maintenant > (s["annonce"] + 3600 if achat else s["fin"] + 86400):
-                del suivis[n]
-                r.append({"g": "petit", "quoi": "rate", "n": n, "etape": "achat" if achat else "vente", "erreur": f"{type(e).__name__} {e}"[:120]})
+            if maintenant < (s["annonce"] + 3600 if etape == "achat" else s["fin"] + 86400):
+                continue
+            etape, fait, eth = "rate", {"etape": etape, "erreur": f"{type(e).__name__} {e}"[:120]}, None
+        r.append({"g": "petit", "quoi": etape, "n": n, **({k: s[k] for k in ("jeton", "sigle", "usd", "annonce", "fin")} if etape == "achat" else {}),
+                  **fait, **({"eth": eth} if eth else {})})
+        s.update(fait, pause=0, **({"fait_" + etape: round(maintenant), "eth_" + etape: eth}))
+        if etape != "achat":
+            _petits["finis"].append({"n": n, **suivis.pop(n)})
     return r
 
 
 def garder(dossier):
-    """Achats simulés encore ouverts, gardés à côté du relevé : le tour suivant les reprend."""
+    """Achats simulés, ouverts et finis, gardés à côté du relevé : le tour suivant les reprend."""
     chemin = os.path.join(dossier, "petits.json")
     with open(chemin + ".tmp", "w") as f:
         f.write(json.dumps(_petits, separators=(",", ":")))
