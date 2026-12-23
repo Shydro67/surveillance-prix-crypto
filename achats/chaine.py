@@ -16,7 +16,7 @@ JOURNAUX = {"Ethereum": (("https://public-eth.nownodes.io", "https://rpc.mevbloc
             "Base": (("https://base.api.pocket.network", "https://base-rpc.publicnode.com"), 10000),
             "Arbitrum": (("https://arb1.arbitrum.io/rpc", "https://arb-one.api.pocket.network"), 100000),
             "Gnosis": (("https://rpc.gnosischain.com",), 50000),
-            "BNB Chain": (("https://bsc.api.pocket.network",), 2000)}
+            "BNB Chain": (("https://bsc.api.pocket.network",), 5000)}
 SECONDES = {"Ethereum": 12.05, "Base": 0.2, "Arbitrum": 0.25, "Gnosis": 5.2, "BNB Chain": 0.45}      # durée d'un bloc, pour la première approche
 ZERO = "0x" + "0" * 40
 GROUPEUR = "0xcA11bde05977b3631167028862bE2a173976CA11"                                             # Multicall3, même adresse partout
@@ -122,7 +122,7 @@ def demander(ch, methode, params, noeuds=None, essais=10):
             erreur = str(r.get("error"))[:160]
         except Exception as e:
             erreur = repr(e)[:160]
-        time.sleep(min(8, .4 * (k + 1)))
+        time.sleep(min(20, 3 * (k + 1)) if "429" in erreur else min(8, .4 * (k + 1)))      # 429 : le nœud demande de ralentir
     raise RuntimeError(f"{ch} {methode} {erreur}")
 
 
@@ -161,7 +161,7 @@ def journaux(ch, filtre, debut, fin):
             if q - p < 200:
                 raise
             return lot(p, (p + q) // 2) + lot((p + q) // 2 + 1, q)
-    with ThreadPoolExecutor(8 if pas < 5000 else 3) as ex:
+    with ThreadPoolExecutor(3) as ex:
         return [j for l in ex.map(lambda p: lot(p, min(p + pas - 1, fin)), range(debut, fin + 1, pas)) for j in l]
 
 
