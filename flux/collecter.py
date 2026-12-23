@@ -14,6 +14,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | avis | 5 min | StockTwits : messages récents classés haussiers ou baissiers par leurs auteurs (heure et avis seulement) |
 | etales | 1 min | Hyperliquid : ordres étalés (TWAP) qui viennent d'être lancés (`x`) et ceux vus arrêtés (`fin`) |
 | prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure |
+| prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid |
 
 etales : une ligne de `x` = [heure de l'annonce en ms, contrat, sens (1 achat, -1 vente), taille en jetons, durée prévue en minutes,
 1 si l'ordre ne peut que fermer une position, numéro]. `t` dit quand le relevé l'a su. Jeton au comptant : « @107 » (son numéro) ;
@@ -214,10 +215,10 @@ def etales():
     return [{"g": "etales", "x": sorted(neufs), "fin": finis}] if neufs or finis else []
 
 
-def prix1m(avec_volume=False):
-    meta, ctx = lire(HL, {"type": "metaAndAssetCtxs"})
+def prix1m(avec_volume=False, place=""):
+    meta, ctx = lire(HL, {"type": "metaAndAssetCtxs", "dex": place})
     bons = [(u["name"], c) for u, c in zip(meta["universe"], ctx) if c.get("midPx") and c.get("impactPxs")]
-    r = {"g": "prix1m", "x": {n: [float(c["midPx"]), *map(float, c["impactPxs"])] for n, c in bons if float(c["dayNtlVlm"]) >= 1e6}}
+    r = {"g": "prix1m" + ("_" + place if place else ""), "x": {n: [float(c["midPx"]), *map(float, c["impactPxs"])] for n, c in bons if float(c["dayNtlVlm"]) >= 1e6}}
     if avec_volume:
         r["v"] = {n: round(float(c["dayNtlVlm"])) for n, c in bons}
     return [r]
@@ -278,7 +279,7 @@ def taches(minute):
     """(nom, fonction, arguments) à faire à cette minute."""
     l = [(f"carnet {p} {a}", carnet, (p, a)) for p in PLACES for a in ACTIFS]
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
-    l += [("etales", etales, ()), ("prix1m", prix1m, (minute % 30 == 0,))]
+    l += [("etales", etales, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz"))]
     if minute % 5 == 0:
         l += [("contrats", contrats, ())]
         l += [(f"avis {a}", avis, (a,)) for a in ACTIFS]
