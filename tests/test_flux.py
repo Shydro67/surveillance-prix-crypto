@@ -224,7 +224,7 @@ class Flux(unittest.TestCase):
             return {"quote": {"buyAmount": str(v)}}
         avant, c.lire, horloge, c.time.time = c.lire, lire, c.time.time, lambda: heure[0]
         c._petits.update(suivis={}, finis=[], vus=[])
-        c._cow["jetons"]["ab" * 20] = ("ABC", 18)
+        c._cow["jetons"]["ab" * 20], c._cow["noms"]["ab" * 20] = ("ABC", 18), "Abc"
         try:
             for l in (ligne, ligne, ligne[:2] + [-1] + ligne[3:5] + ["vente", None], ligne[:3] + [19000, 120, "petit", None], ligne[:4] + [20, "court", None]):
                 c.suivre(plan, l)
@@ -232,7 +232,7 @@ class Flux(unittest.TestCase):
             self.assertEqual(list(c._petits["suivis"]), ["n1"])                      # un seul achat, une seule fois
             self.assertEqual(c.petits(), [])                                         # moins de cinq minutes après l'annonce
             heure[0] = 1_000_300
-            attendu = {"g": "petit", "quoi": "achat", "n": "n1", "jeton": "0x" + "ab" * 20, "sigle": "ABC", "usd": 60000, "annonce": 1_000_000,
+            attendu = {"g": "petit", "quoi": "achat", "n": "n1", "jeton": "0x" + "ab" * 20, "sigle": "Abc", "usd": 60000, "annonce": 1_000_000,
                        "fin": 1_007_200, "recu": str(5 * 10 ** 18), "prix": 200.0, "retour": 990.0, "eth": 2000.0}
             self.assertEqual(c.petits(), [attendu])
             self.assertEqual([(d["sellToken"], d["sellAmountBeforeFee"]) for d in demandes], [(c.USDC, "1000000000"), ("0x" + "ab" * 20, str(5 * 10 ** 18))])
@@ -265,7 +265,7 @@ class Flux(unittest.TestCase):
             self.assertEqual([f.get("etape") for f in c._petits["finis"]], [None, "achat"])
         finally:
             c.lire, c.time.time = avant, horloge
-            del c._cow["jetons"]["ab" * 20]
+            del c._cow["jetons"]["ab" * 20], c._cow["noms"]["ab" * 20]
             c._petits.update(suivis={}, finis=[], vus=[])
 
     def test_ecriture_en_plusieurs_fois(self):
