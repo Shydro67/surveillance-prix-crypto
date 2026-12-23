@@ -13,6 +13,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | portefeuilles | 15 min | Hyperliquid : positions additionnées des 100 comptes les plus gagnants et des 100 plus perdants du mois |
 | avis | 5 min | StockTwits : messages récents classés haussiers ou baissiers par leurs auteurs (heure et avis seulement) |
 | etales | 1 min | Hyperliquid : ordres étalés (TWAP) qui viennent d'être lancés (`x`) et ceux vus arrêtés (`fin`) |
+| cow | 1 min | CoW Swap (Ethereum) : ordres étalés d'un seul jeton contre dollars, ETH ou BTC, qui viennent d'être annoncés (`x`) ou annulés (`fin`) |
 | prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure |
 | prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid |
 | prix_kraken | 30 min | Kraken Futures : par contrat, milieu du carnet et prix obtenu pour 5 000 $ à la vente et à l'achat (null si le carnet est trop court) |
@@ -20,6 +21,10 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 etales : une ligne de `x` = [heure de l'annonce en ms, contrat, sens (1 achat, -1 vente), taille en jetons, durée prévue en minutes,
 1 si l'ordre ne peut que fermer une position, numéro]. `t` dit quand le relevé l'a su. Jeton au comptant : « @107 » (son numéro) ;
 contrat d'une place tierce : « #110003 » (son numéro officiel).
+
+cow : une ligne de `x` = [heure du bloc de l'annonce en ms, sigle du jeton, sens (1 achat, -1 vente), taille en dollars, durée prévue en
+minutes, numéro, rapport]. `rapport` compare le prix limite de l'ordre au prix du même sigle chez Binance ou Hyperliquid (1 : prix du
+marché, 0,01 : aucune protection) ; loin de 1, c'est souvent un autre jeton du même nom. null : sigle introuvable sur ces deux places.
 
 Hyperliquid : prix arrondis à 4 chiffres dans `carnet`, prix exact dans `contrats`. Upbit : montants en wons.
 Une profondeur vaut null quand le carnet reçu ne va pas assez loin : jamais un total partiel. Une source en panne est
@@ -252,6 +257,111 @@ def prix_kraken():
     return [{"g": "prix_kraken", "x": x}]
 
 
+# --- ordres étalés annoncés sur CoW Swap (Ethereum) ----------------------------------------------------------------
+
+ETHEREUM = ("https://ethereum-rpc.publicnode.com", "https://public-eth.nownodes.io", "https://rpc.mevblocker.io")   # nœuds publics, sans clé
+PLANS = "0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74"                                           # contrat ComposableCoW
+ANNONCE = "0x2cceac5555b0ca45a3744ced542f54b56ad2eb45e521962372eef212a2cbf361"                  # ConditionalOrderCreated
+ETALE = "6cf1e9ca41f7611def408122793c358a3d11e5a5"                                             # type « ordre étalé » (TWAP)
+BASES = {"dac17f958d2ee523a2206206994597c13d831ec7": "USD", "a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48": "USD",   # USDT, USDC
+         "6b175474e89094c44da98b954eedeac495271d0f": "USD", "dc035d45d973e3ec169d2276ddab16f1e407384f": "USD",   # DAI, USDS
+         "f939e0a03fb07f59a73314e73794be0e57ac1b4e": "USD", "40d16fc0246ad3160ccc09b8d0d3a2cd28ae6c2f": "USD",   # crvUSD, GHO
+         "4c9edd5852cd905f086c759e8383e09bff1e68b3": "USD", "6c3ea9036406852006290770bedfcaba0e23a0e8": "USD",   # USDe, PYUSD
+         "c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2": "ETH", "e" * 40: "ETH",                                     # WETH, ETH
+         "2260fac5e5542a773aa44fbcfedf7c193bc2c599": "BTC", "cbb7c0000ab88b473b1f5afd9ef808440eed33bf": "BTC"}   # WBTC, cbBTC
+_cow = {"bloc": 0, "jetons": {"e" * 40: ("ETH", 18)}, "ouverts": {}}     # ouverts : numéro -> (fin prévue en s, compte, empreinte du plan)
+
+
+def ethereum(*appels):
+    """Résultats de plusieurs appels JSON-RPC (méthode, paramètre, ...) envoyés ensemble ; les nœuds suivants servent de secours."""
+    corps = [{"jsonrpc": "2.0", "id": i, "method": m, "params": list(p)} for i, (m, *p) in enumerate(appels)]
+    for i, noeud in enumerate(ETHEREUM):
+        try:
+            return [r["result"] for r in sorted(lire(noeud, corps), key=lambda r: r["id"])]
+        except Exception:
+            if i == len(ETHEREUM) - 1:
+                raise
+
+
+def lecture(contrat, donnees):
+    return ("eth_call", {"to": "0x" + contrat[-40:], "data": donnees}, "latest")
+
+
+def plan_cow(journal):
+    """Décode une annonce ; None si ce n'est pas un ordre étalé."""
+    d = journal["data"][2:]
+    m = [d[i:i + 64] for i in range(0, len(d), 64)]
+    if len(m) < 15 or m[1][-40:] != ETALE:
+        return None
+    part, mini, depart, n, pas = (int(x, 16) for x in m[8:13])
+    ts = int(journal["blockTimestamp"], 16)
+    return {"vend": m[5][-40:], "achete": m[6][-40:], "quantite": part * n, "minimum": mini * n, "ts": ts,
+            "fin": max(ts, depart) + n * pas, "duree": n * pas, "numero": journal["transactionHash"][2:12] + journal["logIndex"][2:]}
+
+
+def jetons_cow(adresses):
+    """Sigle et nombre de décimales des jetons, lus une seule fois."""
+    neufs = [a for a in dict.fromkeys(adresses) if a not in _cow["jetons"]]
+    if neufs:
+        r = ethereum(*[lecture(a, x) for a in neufs for x in ("0x95d89b41", "0x313ce567")])
+        for i, a in enumerate(neufs):
+            b = bytes.fromhex(r[2 * i][2:])
+            sigle = b[64:64 + int.from_bytes(b[32:64], "big")] if len(b) >= 96 else b.rstrip(b"\0")
+            _cow["jetons"][a] = (sigle.decode(errors="ignore").upper(), int(r[2 * i + 1], 16))
+    return _cow["jetons"]
+
+
+def prix_sigles(sigles):
+    """Prix en dollars des sigles connus de Binance (comptant), sinon de Hyperliquid."""
+    p = {x["symbol"][:-4]: float(x["price"]) for x in lire("https://data-api.binance.vision/api/v3/ticker/price") if x["symbol"].endswith("USDT")}
+    if any(s not in p for s in sigles):
+        for nom, v in lire(HL, {"type": "allMids"}).items():
+            p.setdefault(nom[1:] if nom[0] == "k" else nom, float(v) / (1000 if nom[0] == "k" else 1))
+    return p
+
+
+def ligne_cow(plan, jetons, prix):
+    """[ms, sigle, sens, dollars, minutes, numéro, rapport] ; None si l'ordre n'oppose pas un jeton à des dollars, de l'ETH ou du BTC."""
+    bv, ba = BASES.get(plan["vend"]), BASES.get(plan["achete"])
+    if bool(bv) == bool(ba):
+        return None
+    base = bv or ba
+    base = 1.0 if base == "USD" else prix[base]
+    (sv, dv), (sa, da) = jetons[plan["vend"]], jetons[plan["achete"]]
+    vendu, mini = plan["quantite"] / 10 ** dv, plan["minimum"] / 10 ** da
+    if ba:      # vente du jeton
+        p, limite = prix.get(sv), mini * base / vendu
+        taille, sigle, sens, rapport = vendu * (p or limite), sv, -1, p and limite / p
+    else:       # achat du jeton
+        p, taille = prix.get(sa), vendu * base
+        sigle, sens, rapport = sa, 1, p and p * mini / taille
+    return [plan["ts"] * 1000, sigle, sens, round(taille), round(plan["duree"] / 60), plan["numero"], p and float(f"{rapport:.3g}")]
+
+
+def cow():
+    maintenant = time.time()
+    dernier = int(ethereum(("eth_blockNumber",))[0], 16)
+    premier = not _cow["bloc"]                    # au démarrage : 24 heures relues pour connaître les ordres ouverts, sans les redonner
+    journaux = ethereum(("eth_getLogs", {"address": PLANS, "topics": [ANNONCE], "toBlock": hex(dernier),
+                                         "fromBlock": hex(dernier - 7200 if premier else _cow["bloc"] + 1)}))[0] if dernier > _cow["bloc"] else []
+    lus = [(j, p) for j in journaux for p in [plan_cow(j)] if p and p["fin"] > maintenant]
+    jetons = jetons_cow([a for _, p in lus for a in (p["vend"], p["achete"])])
+    seuls = [(j, p) for j, p in lus if bool(BASES.get(p["vend"])) != bool(BASES.get(p["achete"]))]
+    x = []
+    if seuls:
+        prix = prix_sigles({jetons[a][0] for _, p in seuls for a in (p["vend"], p["achete"])})
+        x = [ligne_cow(p, jetons, prix) for _, p in seuls if not premier or maintenant - p["ts"] < 900]
+        for (j, p), empreinte in zip(seuls, ethereum(*[lecture(PLANS, "0x5500079d" + j["data"][2:]) for j, _ in seuls])):
+            _cow["ouverts"][p["numero"]] = (p["fin"], j["topics"][1][2:], empreinte[2:])
+    _cow["bloc"] = max(dernier, _cow["bloc"])
+    ouverts = _cow["ouverts"] = {k: v for k, v in _cow["ouverts"].items() if v[0] > maintenant}
+    etats = ethereum(*[lecture(PLANS, "0x6108c532" + v[1] + v[2]) for v in ouverts.values()]) if ouverts else []
+    fin = [k for k, e in zip(list(ouverts), etats) if int(e, 16) == 0]   # plan retiré par son auteur avant la fin prévue
+    for k in fin:
+        del ouverts[k]
+    return [{"g": "cow", "x": sorted(x), "fin": fin}] if x or fin else []
+
+
 # --- portefeuilles et avis -----------------------------------------------------------------------------------------
 
 _groupes = {"jour": None}
@@ -307,7 +417,7 @@ def taches(minute):
     """(nom, fonction, arguments) à faire à cette minute."""
     l = [(f"carnet {p} {a}", carnet, (p, a)) for p in PLACES for a in ACTIFS]
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
-    l += [("etales", etales, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz"))]
+    l += [("etales", etales, ()), ("cow", cow, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz"))]
     if minute % 5 == 0:
         l += [("contrats", contrats, ())]
         l += [(f"avis {a}", avis, (a,)) for a in ACTIFS]
@@ -349,7 +459,7 @@ def main(duree, dossier):
     while time.time() < fin and not arret["demande"]:
         minute = int(time.time() // 60)
         for t in taches(minute % 60):
-            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "prix1m")) else lents).submit(executer, t))
+            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "cow", "prix1m")) else lents).submit(executer, t))
         while int(time.time() // 60) == minute and time.time() < fin and not arret["demande"]:
             time.sleep(0.5)
         finis = [f for f in en_cours if f.done()]
