@@ -16,7 +16,8 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure |
 
 etales : une ligne de `x` = [heure de l'annonce en ms, contrat, sens (1 achat, -1 vente), taille en jetons, durée prévue en minutes,
-1 si l'ordre ne peut que fermer une position, numéro]. `t` dit quand le relevé l'a su. Contrats de la place principale seulement.
+1 si l'ordre ne peut que fermer une position, numéro]. `t` dit quand le relevé l'a su. Jeton au comptant : « @107 » (son numéro) ;
+contrat d'une place tierce : « #110003 » (son numéro officiel).
 
 Hyperliquid : prix arrondis à 4 chiffres dans `carnet`, prix exact dans `contrats`. Upbit : montants en wons.
 Une profondeur vaut null quand le carnet reçu ne va pas assez loin : jamais un total partiel. Une source en panne est
@@ -192,10 +193,10 @@ def tri_etales(ordres, noms, vus, maintenant):
     premier, neufs, finis = not vus, [], []
     for o in ordres:
         w, numero = o["action"]["twap"], o["hash"][2:14]
-        if w["a"] >= len(noms):                # comptant et places tierces
-            continue
         if numero not in vus and (not premier or maintenant - o["time"] / 1000 < 900):
-            neufs.append([o["time"], noms[w["a"]], 1 if w["b"] else -1, float(w["s"]), w["m"], int(w["r"]), numero])
+            a = w["a"]
+            nom = noms[a] if a < len(noms) else f"@{a - 10000}" if 10000 <= a < 100000 else f"#{a}"
+            neufs.append([o["time"], nom, 1 if w["b"] else -1, float(w["s"]), w["m"], int(w["r"]), numero])
         if o.get("ended") and not vus.get(numero):
             finis.append(numero)
         vus[numero] = bool(o.get("ended"))
