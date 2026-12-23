@@ -60,12 +60,14 @@ machine à entretenir.
 - `src/alertes.js` est la copie de `alertes.py` : `tests/test_parite.py` joue les mêmes prix dans les deux et compare chaque
   alerte. Une règle changée d'un côté doit l'être de l'autre.
 - Prix de Bitstamp (et non de Kraken, qui ne répond pas en direct à Cloudflare), JUP et JLP de Jupiter ; OKX puis Hyperliquid pour comparer. Le
-  suivi des fortes baisses sur Kraken (`chutes/`, `carnets/`) n'y est pas : il reste sur GitHub.
+  suivi des fortes baisses sur Kraken (`chutes/`, `carnets/`) n'y est pas.
 - En plus : une alerte non partie est renvoyée dès que ntfy répond de nouveau, et une alerte
   enregistrée survit à un arrêt.
 - Mise en ligne par `.github/workflows/deployer.yml`, avec deux Secrets de plus : `CLOUDFLARE_API_TOKEN` (modèle « Edit
   Cloudflare Workers »), `JETON_GITHUB` (droits Contents et Pull requests en écriture sur ce seul dépôt).
-- `EN_SERVICE` vaut « non » dans `wrangler.jsonc` : essai à côté de l'ancien relevé, sans alerte, fichiers dans `essai/`.
+- **En service depuis le 23/12/2026** (`EN_SERVICE` « oui » dans `wrangler.jsonc`) ; le workflow « Surveillance des prix » est
+  désactivé. Retour en arrière : `EN_SERVICE` « non » (essai sans alerte, fichiers dans `essai/`), puis réactiver ce workflow.
+- `chutes/` et `carnets/` ne sont plus alimentés depuis cette date.
 - `.github/workflows/sonde.yml` (à la main) vérifie que les sites de prix répondent au réseau de Cloudflare.
 
 Les réglages sensibles (jetons, canal, paliers) sont dans les Secrets du dépôt, jamais dans le code.
