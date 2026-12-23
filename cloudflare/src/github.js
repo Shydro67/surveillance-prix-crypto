@@ -3,7 +3,7 @@
 
 const API = "https://api.github.com/repos/";
 
-async function appel(env, chemin, { methode = "GET", corps, brut = false } = {}) {
+export async function appel(env, chemin, { methode = "GET", corps, brut = false } = {}) {
   const r = await fetch(API + env.DEPOT + chemin, {
     method: methode,
     headers: {

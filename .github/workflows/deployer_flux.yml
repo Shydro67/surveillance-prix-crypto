@@ -1,0 +1,45 @@
+name: Relevé de marché sur Cloudflare
+
+# Met en ligne cloudflare_flux/ quand il change, et renouvelle chaque nuit la liste des comptes suivis (2 minutes).
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7 0 * * *"
+  push:
+    branches: [main]
+    paths: ["cloudflare_flux/**", "cloudflare/src/github.js", ".github/workflows/deployer_flux.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-flux
+  cancel-in-progress: false
+
+jobs:
+  deployer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: node --no-warnings --test "cloudflare_flux/tests/*.test.mjs"
+      - run: npm ci --no-fund --no-audit
+        working-directory: cloudflare
+      - name: Mise en ligne
+        if: github.event_name != 'schedule'
+        env:
+          JETON_GITHUB: ${{ secrets.JETON_GITHUB }}
+        run: |
+          cloudflare/node_modules/.bin/wrangler deploy -c cloudflare_flux/wrangler.jsonc
+          jq -n '{JETON_GITHUB: env.JETON_GITHUB}' | cloudflare/node_modules/.bin/wrangler secret bulk -c cloudflare_flux/wrangler.jsonc
+      - name: Comptes suivis
+        run: |
+          set -o pipefail
+          python3 cloudflare_flux/comptes.py > "$RUNNER_TEMP/comptes.json"
+          cloudflare/node_modules/.bin/wrangler secret bulk -c cloudflare_flux/wrangler.jsonc < "$RUNNER_TEMP/comptes.json"
+          rm "$RUNNER_TEMP/comptes.json"

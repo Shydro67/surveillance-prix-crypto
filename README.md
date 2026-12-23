@@ -70,6 +70,10 @@ machine à entretenir.
 - `chutes/` et `carnets/` ne sont plus alimentés depuis cette date.
 - `.github/workflows/sonde.yml` (à la main) vérifie que les sites de prix répondent au réseau de Cloudflare.
 
+**Relevé de marché** (carnets, options, gros comptes) : `flux/` tourne sur GitHub ; `cloudflare_flux/` est sa version Cloudflare,
+à l'essai depuis le 23/12/2026, enregistrée dans la branche `donnees-flux-essai`. Mise en ligne et liste quotidienne des comptes
+suivis : `.github/workflows/deployer_flux.yml`.
+
 Les réglages sensibles (jetons, canal, paliers) sont dans les Secrets du dépôt, jamais dans le code.
 
 ## Carnets des tours 5 et 15 minutes (relevé temporaire, décembre 2026)

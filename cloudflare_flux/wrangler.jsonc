@@ -1,0 +1,11 @@
+{
+  "name": "flux-marche",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": { "crons": ["* * * * *"] },
+  "durable_objects": { "bindings": [{ "name": "FLUX", "class_name": "Flux" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Flux"] }],
+  "vars": { "DEPOT": "Shydro67/surveillance-prix-crypto", "BRANCHE": "donnees-flux-essai" }
+}
