@@ -56,6 +56,11 @@ class Flux(unittest.TestCase):
         self.assertEqual([n[-1] for n in neufs], ["000000000005"])                      # ensuite, tout numéro inconnu est une nouveauté
         self.assertEqual(finis, ["000000000001"])                                      # une seule fois
         self.assertEqual(set(vus), {"000000000001", "000000000002", "000000000005"})   # ceux qui ont quitté la liste sont oubliés
+        attend, arret = o(6, 10050), o(7, 10055)
+        attend["action"]["details"] = {"t": {"p": "0.1135", "a": False}, "s": "0.16"}   # part si le prix descend à 0,1135
+        arret["action"]["details"] = {"t": None, "s": "0.16"}                           # déjà parti, avec un prix d'arrêt
+        neufs, _ = c.tri_etales([attend, arret], noms, vus, 10070)
+        self.assertEqual([n[7:] for n in neufs], [[[0.1135, -1]], []])
 
     def test_prix_obtenus(self):
         d = [{"universe": [{"name": "A"}, {"name": "B"}, {"name": "C"}]},
