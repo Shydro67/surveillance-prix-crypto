@@ -48,13 +48,14 @@ class Flux(unittest.TestCase):
             return {"time": t * 1000, "hash": f"0x{n:012d}" + "0" * 52, "ended": fin,
                     "action": {"twap": {"a": a, "b": True, "s": "1.5", "m": 30, "r": False}}}
         vus, noms = {}, ["BTC", "HYPE"]
-        neufs, finis = c.tri_etales([o(1, 1000), o(2, 9900, 1), o(3, 9950, 10107), o(4, 5000, fin="error")], noms, vus, 10000)
-        self.assertEqual(neufs, [[9900000, "HYPE", 1, 1.5, 30, 0, "000000000002"]])     # 1 : ancien au premier passage ; 3 : comptant
+        neufs, finis = c.tri_etales([o(1, 1000), o(2, 9900, 1), o(3, 9950, 10107), o(4, 5000, 110003, "error")], noms, vus, 10000)
+        self.assertEqual(neufs, [[9900000, "HYPE", 1, 1.5, 30, 0, "000000000002"],       # 1 : trop ancien au premier passage
+                                 [9950000, "@107", 1, 1.5, 30, 0, "000000000003"]])
         self.assertEqual(finis, ["000000000004"])
         neufs, finis = c.tri_etales([o(1, 1000, fin="error"), o(2, 9900, 1), o(5, 8000)], noms, vus, 10060)
         self.assertEqual([n[-1] for n in neufs], ["000000000005"])                      # ensuite, tout numéro inconnu est une nouveauté
         self.assertEqual(finis, ["000000000001"])                                      # une seule fois
-        self.assertEqual(set(vus), {"000000000001", "000000000002", "000000000005"})   # ceux de plus de 24 heures sont oubliés
+        self.assertEqual(set(vus), {"000000000001", "000000000002", "000000000005"})   # ceux qui ont quitté la liste sont oubliés
 
     def test_prix_obtenus(self):
         d = [{"universe": [{"name": "A"}, {"name": "B"}, {"name": "C"}]},
