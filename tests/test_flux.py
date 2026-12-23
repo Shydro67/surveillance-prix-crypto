@@ -83,6 +83,50 @@ class Flux(unittest.TestCase):
             c.lire = avant
         self.assertIsNone(c.prix_obtenu([[100.0, 1]], 5000))
 
+    def test_ordres_annonces_sur_cow(self):
+        mot = lambda x: (x if isinstance(x, str) else f"{x:x}").rjust(64, "0")
+        usdt, jeton = "dac17f958d2ee523a2206206994597c13d831ec7", "ab" * 20
+        def annonce(vend, achete, part, mini, n, pas, ts, tx, genre=c.ETALE):
+            m = [32, genre, 7, 96, 320, vend, achete, "cd" * 20, part, mini, 0, n, pas, 0, 9]
+            return {"data": "0x" + "".join(map(mot, m)), "blockTimestamp": hex(ts), "transactionHash": "0x" + tx * 64, "logIndex": "0x5", "topics": ["0x", "0x" + mot("ef" * 20)]}
+        t0 = 1_000_000
+        journaux = [annonce(usdt, jeton, 1000 * 10 ** 6, 95 * 10 ** 18, 10, 360, t0, "a"),         # achat : 10 000 $ en une heure
+                    annonce(jeton, usdt, 50 * 10 ** 18, 480 * 10 ** 6, 4, 900, t0 - 5000, "b"),    # déjà fini
+                    annonce(jeton, usdt, 50 * 10 ** 18, 5 * 10 ** 6, 4, 9000, t0 - 5000, "c"),     # vente sans protection, trop ancienne au premier passage
+                    annonce(usdt, "a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", 1, 1, 9, 900, t0, "d"),   # dollars contre dollars
+                    annonce(usdt, jeton, 1, 1, 9, 900, t0, "e", genre="12" * 20)]                  # autre genre de plan
+        retires, bloc = set(), [100]
+        def lire(url, corps=None, **k):
+            if "ticker" in url:
+                return [{"symbol": "ABCUSDT", "price": "10"}]
+            def un(q):
+                m, p = q["method"], q["params"]
+                if m == "eth_blockNumber":
+                    return hex(bloc[0])
+                if m == "eth_getLogs":
+                    return journaux if int(p[0]["toBlock"], 16) == 100 else [annonce(jeton, usdt, 50 * 10 ** 18, 5 * 10 ** 6, 4, 9000, t0 + 60, "f")]
+                d = p[0]["data"]
+                if d == "0x95d89b41":
+                    return "0x" + mot(32) + mot(3) + b"Abc".hex().ljust(64, "0")
+                if d == "0x313ce567":
+                    return hex(6 if p[0]["to"][2:] == usdt else 18)
+                return "0x" + mot(len(d)) if d.startswith("0x5500079d") else "0x" + mot(int(d[10:74][-40:] not in retires))
+            return [{"id": q["id"], "result": un(q)} for q in reversed(corps)]
+        avant, c.lire, heure, c.time.time = c.lire, lire, c.time.time, lambda: t0 + 30
+        c._cow.update(bloc=0, ouverts={})
+        try:
+            r = c.cow()
+            self.assertEqual(r, [{"g": "cow", "x": [[t0 * 1000, "ABC", 1, 10000, 60, "aaaaaaaaaa5", 0.95]], "fin": []}])
+            self.assertEqual(set(c._cow["ouverts"]), {"aaaaaaaaaa5", "cccccccccc5"})
+            self.assertEqual(c.cow(), [])                                                         # aucun bloc neuf : rien
+            bloc[0] = 105
+            self.assertEqual(c.cow()[0]["x"], [[(t0 + 60) * 1000, "ABC", -1, 2000, 600, "ffffffffff5", 0.01]])
+            retires.add("ef" * 20)
+            self.assertEqual(sorted(c.cow()[0]["fin"]), ["aaaaaaaaaa5", "cccccccccc5", "ffffffffff5"])   # annulés par leur auteur
+            self.assertEqual(c._cow["ouverts"], {})
+        finally:
+            c.lire, c.time.time = avant, heure
+
     def test_ecriture_en_plusieurs_fois(self):
         with tempfile.TemporaryDirectory() as d:
             c.ecrire(d, [{"t": 0, "g": "a"}])
