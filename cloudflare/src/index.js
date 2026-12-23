@@ -87,6 +87,8 @@ export class Veilleur extends DurableObject {
   }
 
   async tour(t, etat) {
+    if (etat.en_service !== undefined && etat.en_service !== this.enService) this.changerDeRole(etat);
+    etat.en_service = this.enService;
     const { prix, okx, controle: [nom, controle], secours, soucis } = await relever(etat.jlp);
     for (const s of soucis) this.souci(etat, s);
     if (prix.JLP) etat.jlp = prix.JLP;
@@ -120,6 +122,13 @@ export class Veilleur extends DurableObject {
       etat.a_rattraper = this.trous(t).length > 0;
       if (new Date(t * 1000).getUTCHours() === 3) this.purger(t);
     }
+  }
+
+  /** Fin de l'essai (ou retour à l'essai) : ce que l'essai a noté n'est pas mêlé aux vraies alertes. */
+  changerDeRole(etat) {
+    Object.assign(etat, { envois: [], rattrapages: [], a_publier: null });
+    this.sql.exec("DELETE FROM alertes");
+    if (this.enService) this.telephone(etat, "La surveillance des prix tourne maintenant chez Cloudflare.", "default");
   }
 
   panne(lus, t, etat) {

@@ -192,3 +192,17 @@ test("candidat B sur JUP : la clôture vient de notre dernier relevé de la veil
   await m.avancer(810);
   assert.equal(m.lignes("alertes.csv").filter((l) => l.includes("trading_b,JUP")).length, 1);
 });
+
+test("mise en service après l'essai : un message, aucune alerte de l'essai reprise, puis les vraies alertes sonnent", async () => {
+  const m = new Monde({ env: { EN_SERVICE: "non" }, prix: (a, i) => (a !== "BTC" ? BASE[a] : i < 30 ? 45000 : i < 200 ? 42500 : 39000) });
+  await m.avancer(90);
+  assert.ok(m.lignes("alertes.csv").length === 0 && m.depot["essai/alertes.csv"].includes("volatilite,BTC"));
+  m.env.EN_SERVICE = "oui";
+  m.redemarrer();
+  await m.avancer(60);
+  assert.deepEqual(m.tel.map((x) => x[2]), ["La surveillance des prix tourne maintenant chez Cloudflare."]);
+  assert.equal(m.lignes("alertes.csv").length, 0);
+  await m.avancer(100);
+  assert.ok(m.tel.length >= 2 && /^BTC a perdu 13,3/.test(m.tel[1][2]));
+  assert.ok(m.lignes("alertes.csv").length >= 1);
+});
