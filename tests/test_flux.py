@@ -223,7 +223,7 @@ class Flux(unittest.TestCase):
                 raise OSError("pas de liquidité")
             return {"quote": {"buyAmount": str(v)}}
         avant, c.lire, horloge, c.time.time = c.lire, lire, c.time.time, lambda: heure[0]
-        c._petits.update(suivis={}, vus=[])
+        c._petits.update(suivis={}, finis=[], vus=[])
         try:
             for l in (ligne, ligne, ligne[:2] + [-1] + ligne[3:5] + ["vente", None], ligne[:3] + [19000, 120, "petit", None], ligne[:4] + [20, "court", None]):
                 c.suivre(plan, l)
@@ -237,7 +237,7 @@ class Flux(unittest.TestCase):
             self.assertEqual([(d["sellToken"], d["sellAmountBeforeFee"]) for d in demandes], [(c.USDC, "1000000000"), ("0x" + "ab" * 20, str(5 * 10 ** 18))])
             with tempfile.TemporaryDirectory() as d:                                 # le tour suivant reprend la position
                 c.garder(d)
-                c._petits.update(suivis={}, vus=[])
+                c._petits.update(suivis={}, finis=[], vus=[])
                 c.reprendre(d)
                 with open(os.path.join(d, "petits.json"), "w") as f:
                     f.write("{")
@@ -252,15 +252,19 @@ class Flux(unittest.TestCase):
             heure[0] += 240
             self.assertEqual(c.petits(), [{"g": "petit", "quoi": "vente", "n": "n1", "rend": 1100.0, "eth": 2000.0}])
             self.assertEqual(c._petits["suivis"], {})
+            fini = c._petits["finis"][0]
+            self.assertEqual([fini[k] for k in ("n", "retour", "rend", "eth_achat", "eth_vente", "fait_achat", "fait_vente")],
+                             ["n1", 990.0, 1100.0, 2000.0, 2000.0, 1_000_300, 1_007_440])
             cours["achat"] = None                                                    # jamais de cours : noté raté une heure après l'annonce
             heure[0] = 1_000_300
             c.suivre(plan, ligne[:5] + ["n2", None])
             self.assertEqual(c.petits(), [])
             heure[0] = 1_003_601
             self.assertEqual([(l["quoi"], l["etape"]) for l in c.petits()], [("rate", "achat")])
+            self.assertEqual([f.get("etape") for f in c._petits["finis"]], [None, "achat"])
         finally:
             c.lire, c.time.time = avant, horloge
-            c._petits.update(suivis={}, vus=[])
+            c._petits.update(suivis={}, finis=[], vus=[])
 
     def test_ecriture_en_plusieurs_fois(self):
         with tempfile.TemporaryDirectory() as d:
