@@ -70,7 +70,7 @@ machine à entretenir.
 - Depuis, une notification refusée passe par GitHub : fichier chiffré, puis `.github/workflows/relais.yml` l'envoie.
 - `.github/workflows/sonde.yml` (à la main) vérifie que les sites de prix répondent au réseau de Cloudflare.
 
-**Relevé de marché** (carnets, options, gros comptes) : `flux/` tourne sur GitHub ; `cloudflare_flux/` est sa version Cloudflare,
+**Relevé de marché** (carnets, options, gros comptes) : `flux/` tourne sur GitHub ; `cloudflare_flux/` est sa version Cloudflare (sans les options),
 à l'essai depuis le 23/12/2026, enregistrée dans la branche `donnees-flux-essai`. Mise en ligne et liste quotidienne des comptes
 suivis : `.github/workflows/deployer_flux.yml`.
 

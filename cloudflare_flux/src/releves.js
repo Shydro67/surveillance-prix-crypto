@@ -1,11 +1,10 @@
 // Relevés de marché : mêmes calculs et mêmes lignes que ../../flux/collecter.py (format en tête de ce fichier).
 // Différences : BTC et ETH seulement, sans Binance ni Kraken (ils ne répondent pas à Cloudflare), et chaque carnet porte
-// `s`, l'heure donnée par la place (secondes). Un carnet plus vieux que AGE_MAX_S vient d'une mémoire du réseau : il est jeté.
+// `s`, l'heure donnée par la place (secondes). Les options restent dans le tour horaire du dépôt privé : Deribit refuse Cloudflare.
+// Un carnet plus vieux que AGE_MAX_S vient d'une mémoire du réseau : il est jeté.
 
 export const ACTIFS = ["BTC", "ETH"], SEUILS = [0.001, 0.005, 0.01, 0.02], AGE_MAX_S = 5;
 const HL = "https://api.hyperliquid.xyz/info";
-const CIBLES = [0.8, 0.9, 0.95, 1, 1.05, 1.1, 1.2];
-const MOIS = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split(" ");
 
 export async function lire(url, corps, delai = 12000) {
   const r = await fetch(url, {
@@ -76,41 +75,6 @@ export async function liquidations(actif, vues) {
   if (!x.length) return [];
   vues[actif] = x.at(-1)[0];
   return [{ g: "liquidations", a: actif, x }];
-}
-
-const arrondi = (x, n) => Number(x.toFixed(n));
-/** « 26MAR27 » : jours jusqu'à 8 h UTC ce jour-là. */
-export const joursRestants = (e, t) =>
-  (Date.UTC(2000 + Number(e.slice(-2)), MOIS.indexOf(e.slice(-5, -2)), Number(e.slice(0, -5)), 8) / 1000 - t) / 86400;
-
-/** Par échéance : volatilité des options hors de la monnaie la plus proche de chaque prix relatif, encours, volumes [C, P]. */
-export function resumeOptions(liste, t) {
-  const ech = new Map();
-  for (const o of liste) {
-    const [, e, k, sens] = o.instrument_name.split("-"), s = o.underlying_price;
-    if (!s || !o.mark_iv) continue;
-    if (!ech.has(e)) ech.set(e, { iv: {}, oi: { C: 0, P: 0 }, vol: { C: 0, P: 0 } });
-    const r = ech.get(e), m = Number(k) / s;
-    r.oi[sens] += o.open_interest || 0;
-    r.vol[sens] += o.volume || 0;
-    if ((sens === "C") !== (m >= 1)) continue;
-    for (const c of CIBLES) {
-      const ecart = Math.abs(Math.log(m / c));
-      if (ecart < 0.03 && ecart < (r.iv[c]?.[0] ?? 1)) r.iv[c] = [ecart, o.mark_iv];
-    }
-  }
-  const sortie = [];
-  for (const [e, r] of ech) {
-    const j = joursRestants(e, t), iv = {};
-    for (const c of CIBLES) if (r.iv[c]) iv[c === 1 ? "1.0" : String(c)] = r.iv[c][1];
-    if (j > 0 && j <= 200) sortie.push({ j: arrondi(j, 2), iv, oi: ["C", "P"].map((s) => arrondi(r.oi[s], 1)), vol: ["C", "P"].map((s) => arrondi(r.vol[s], 1)) });
-  }
-  return sortie.sort((x, y) => x.j - y.j);
-}
-
-export async function options(actif) {
-  const d = await lire(`https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=${actif}&kind=option`, undefined, 25000);
-  return [{ g: "options", a: actif, x: resumeOptions(d.result, Date.now() / 1000) }];
 }
 
 /** Comptes suivis : 20 octets chacun, à la suite, en base64 (secrets COMPTES_*, refaits chaque jour par comptes.py). */

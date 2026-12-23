@@ -35,7 +35,6 @@ class Monde {
     if (h === "api.exchange.coinbase.com") return rep({ bids, asks, time: new Date(ts).toISOString() });
     if (h === "www.bitstamp.net") return rep({ bids, asks, microtimestamp: String(ts * 1000) });
     if (h === "www.okx.com") return rep(u.pathname.endsWith("books") ? { data: [{ bids, asks, ts: String(ts) }] } : { data: [{ details: [{ ts: "5", posSide: "long", bkPx: "1", sz: "2" }] }] });
-    if (h === "www.deribit.com") return rep({ result: [{ instrument_name: "BTC-26MAR27-100-C", underlying_price: 100, mark_iv: 50, open_interest: 3, volume: 1 }] });
     if (h === "api.hyperliquid.xyz") {
       if (corps.type === "l2Book") return rep({ time: ts, levels: [bids, asks].map((l) => l.map(([px, sz]) => ({ px, sz }))) });
       if (corps.type === "metaAndAssetCtxs") return rep([{ universe: [{ name: "BTC" }] }, [{ markPx: "1", funding: "0", openInterest: "2", premium: null, dayNtlVlm: "9" }]]);
@@ -74,7 +73,7 @@ test("deux heures : chaque heure enregistrée une fois, tous les genres, 50 appe
   await m.avancer(135);
   assert.deepEqual(Object.keys(m.fichiers).sort(), ["2026-12-23/09.jsonl.gz", "2026-12-23/10.jsonl.gz", "2026-12-23/11.jsonl.gz"]);
   assert.equal(m.lignes("10", "carnet").length, 60 * 10);
-  assert.deepEqual([m.lignes("10", "contrats").length, m.lignes("10", "options").length, m.lignes("10", "panne").length], [12, 8, 0]);
+  assert.deepEqual([m.lignes("10", "contrats").length, m.lignes("10", "panne").length], [12, 0]);
   const p = m.lignes("10", "portefeuilles");
   assert.deepEqual([p.length, p[0]], [8, { t: p[0].t, g: "portefeuilles", groupe: "gagnants", lus: 100, x: { BTC: [0, 1000, 0, 100] } }]);
   assert.equal(m.lignes("09", "liquidations").length + m.lignes("10", "liquidations").length, 2);       // jamais deux fois la même

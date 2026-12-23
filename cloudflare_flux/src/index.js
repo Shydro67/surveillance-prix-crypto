@@ -1,4 +1,4 @@
-// Relevé continu du marché sur Cloudflare (offre gratuite) : carnets, contrats, liquidations, options, gros comptes.
+// Relevé continu du marché sur Cloudflare (offre gratuite) : carnets, contrats, liquidations, gros comptes.
 //
 // Un objet durable, « Flux », se réveille chaque minute, garde les lignes dans sa base SQLite, puis enregistre chaque heure
 // finie dans la branche BRANCHE du dépôt : AAAA-MM-JJ/HH.jsonl.gz, lisible par outils/flux.py comme le relevé GitHub.
@@ -6,7 +6,7 @@
 // Aucune adresse n'est enregistrée ni affichée. Secrets : JETON_GITHUB, COMPTES_GAGNANTS, COMPTES_PERDANTS.
 import { DurableObject } from "cloudflare:workers";
 import { appel } from "../../cloudflare/src/github.js";
-import { ACTIFS, PLACES, adresses, carnet, compte, contrats, lignePortefeuilles, liquidations, options } from "./releves.js";
+import { ACTIFS, PLACES, adresses, carnet, compte, contrats, lignePortefeuilles, liquidations } from "./releves.js";
 
 const DECALAGE_MS = 1000, PAR_MINUTE = 30, GARDE_H = 72;
 const heureDe = (t) => new Date(t * 1000).toISOString().slice(0, 13).replace("T", "/");     // AAAA-MM-JJ/HH
@@ -78,10 +78,8 @@ export class Flux extends DurableObject {
     await Promise.all(attente);                                // les carnets d'abord, au plus près de la minute pleine
     for (const a of ACTIFS) faire(`liquidations ${a}`, liquidations(a, etat.vues));
     if (m % 5 === 0) faire("contrats", contrats());
-    if (m % 15 === 2) {
-      for (const a of ACTIFS) faire(`options ${a}`, options(a));
-      etat.tour = { fait: 0, gagnants: { lus: 0, x: {} }, perdants: { lus: 0, x: {} } };
-    } else if (etat.tour) faire("portefeuilles", this.portefeuilles(etat));
+    if (m % 15 === 2) etat.tour = { fait: 0, gagnants: { lus: 0, x: {} }, perdants: { lus: 0, x: {} } };
+    else if (etat.tour) faire("portefeuilles", this.portefeuilles(etat));
     await Promise.all(attente);
     return lignes;
   }
