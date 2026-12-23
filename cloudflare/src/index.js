@@ -159,7 +159,13 @@ export class Veilleur extends DurableObject {
 
   /** Candidat B du fil Trading : prix <= 80 % de la clôture de la veille (sans alerte téléphone). */
   async candidatB(t, prix, etat) {
-    if (etat.jour !== jourDe(t)) Object.assign(etat, { jour: jourDe(t), clotures: await cloturesVeille(t), signale_b: [] });
+    if (etat.jour !== jourDe(t)) {
+      const clotures = await cloturesVeille(t), veille = this.sql.exec("SELECT prix FROM minutes WHERE t BETWEEN ? AND ? ORDER BY t DESC LIMIT 1",
+        debutJour(t) - 600, debutJour(t) - 1).toArray()[0];
+      const jup = veille && Number(JSON.parse(veille.prix)[ACTIFS.indexOf("JUP")]);      // JUP : notre dernier relevé de la veille
+      if (jup) clotures.JUP = jup;
+      Object.assign(etat, { jour: jourDe(t), clotures, signale_b: [] });
+    }
     for (const [a, c] of Object.entries(etat.clotures)) {
       if (prix[a] <= 0.8 * c && !etat.signale_b.includes(a)) {
         etat.signale_b.push(a);

@@ -56,7 +56,7 @@ class Monde {
       return reponse({ data: { ohlc } });
     }
     if (h === "www.okx.com") return reponse({ data: Object.keys(BASE).filter((a) => a !== "JLP").map((a) => ({ instId: a === "USDT" ? "USDT-USD" : `${a}-USDT`, last: String(this.prix(a, m, "okx")) })) });
-    if (h === "lite-api.jup.ag") return reponse({ "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4": { usdPrice: this.prix("JLP", m) } });
+    if (h === "lite-api.jup.ag") return reponse({ "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4": { usdPrice: this.prix("JLP", m) }, JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: { usdPrice: this.prix("JUP", m) } });
     if (h === "api.hyperliquid.xyz" && init.body.includes("allMids")) return reponse(Object.fromEntries(Object.keys(BASE).filter((a) => !/^(JLP|USD)/.test(a)).map((a) => [a, String(this.prix(a, m, "hyperliquid"))])));
     if (h === "api.hyperliquid.xyz") return reponse({ levels: [[{ px: "10", sz: "1" }], [{ px: "10.1", sz: "2" }]] });
     if (h === "coins.llama.fi") return reponse({ coins: {} });
@@ -185,4 +185,10 @@ test("fusion de fichiers : tri, doublons et texte entre guillemets", () => {
   const a = fusionner("", e, [["2026-12-22 10:02", "x", "BTC", "1", "−8,1 %"], ["2026-12-22 10:01", "x", "BTC", "1", "b"]], 3);
   assert.equal(a, 'horodatage_utc,genre,actif,prix,detail\r\n2026-12-22 10:01,x,BTC,1,b\r\n2026-12-22 10:02,x,BTC,1,"−8,1 %"\r\n');
   assert.equal(fusionner(a, e, [["2026-12-22 10:02", "x", "BTC", "1", "autre"]], 3), null);
+});
+
+test("candidat B sur JUP : la clôture vient de notre dernier relevé de la veille", async () => {
+  const m = new Monde({ prix: (a, i) => (a === "JUP" && i >= 800 ? 0.14 : BASE[a]) });      // minuit UTC à la minute 782
+  await m.avancer(810);
+  assert.equal(m.lignes("alertes.csv").filter((l) => l.includes("trading_b,JUP")).length, 1);
 });

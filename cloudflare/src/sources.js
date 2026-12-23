@@ -1,17 +1,17 @@
 // Lecture des prix publics depuis Cloudflare : mêmes règles que ../../surveiller.py, avec Bitstamp à la place de Kraken.
 // Essai du 22/12/2026 : depuis Cloudflare, Kraken ne donne que des réponses déjà en mémoire (une minute de retard, ou
-// l'erreur 526) ; Bitstamp répond en direct, en dollars, pour les neuf actifs. Les relevés propres à Kraken (fortes
+// l'erreur 526) ; Bitstamp répond en direct, en dollars, pour huit actifs sur dix. Les relevés propres à Kraken (fortes
 // baisses et carnets, ../../collectes.py) restent donc sur GitHub.
 
 export const ACTIFS = ["BTC", "ETH", "SOL", "BNB", "XRP", "HYPE", "JUP", "JLP", "USDC", "USDT"];
-/** Actifs cotés en dollars sur Bitstamp. */
-export const BITSTAMP = ["BTC", "ETH", "SOL", "BNB", "XRP", "HYPE", "JUP", "USDC", "USDT"];
+/** Actifs lus sur Bitstamp, en dollars. Le JUP vient de Jupiter : presque rien ne s'échange sur Bitstamp (4 % d'écart le 23/12/2026). */
+export const BITSTAMP = ["BTC", "ETH", "SOL", "BNB", "XRP", "HYPE", "USDC", "USDT"];
 const OKX = {
   BTC: "BTC-USDT", ETH: "ETH-USDT", SOL: "SOL-USDT", BNB: "BNB-USDT", XRP: "XRP-USDT",
   HYPE: "HYPE-USDT", JUP: "JUP-USDT", USDC: "USDC-USDT", USDT: "USDT-USD",
 };
 export const ACTIFS_OKX = Object.keys(OKX);
-const JLP_MINT = "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4";
+const JLP_MINT = "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4", JUP_MINT = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
 const COINGECKO = {
   JLP: "jupiter-perpetuals-liquidity-provider-token", BNB: "binancecoin", HYPE: "hyperliquid", JUP: "jupiter-exchange-solana",
 };
@@ -68,9 +68,10 @@ export async function relever(dernierJlp) {
   const essai = (nom, promesse) => promesse.catch((e) => { soucis.push(`${nom} : ${e.message}`); return null; });
   const [bitstamp, okxBrut, hyper, jup] = await Promise.all([
     essai("Bitstamp", releverBitstamp()), essai("OKX", releverOkx()), essai("Hyperliquid", releverHyperliquid()),
-    essai("Jupiter", lireJson(`https://lite-api.jup.ag/price/v3?ids=${JLP_MINT}`)),
+    essai("Jupiter", lireJson(`https://lite-api.jup.ag/price/v3?ids=${JLP_MINT},${JUP_MINT}`)),
   ]);
-  const prix = { ...bitstamp }, secours = [];
+  const prix = { ...bitstamp }, secours = [], prixJup = Number(jup?.[JUP_MINT]?.usdPrice);
+  if (prixJup > 0) prix.JUP = prixJup;
   const usdt = prix.USDT || okxBrut?.USDT || 1;            // paires en USDT ramenées en dollars
   const dollars = (d) => Object.fromEntries(Object.entries(d ?? {}).map(([a, v]) => [a, a === "USDT" ? v : v * usdt]));
   const okx = dollars(okxBrut);
@@ -96,7 +97,7 @@ const bougies = async (a, pas, depuis, nombre) =>
 /** Clôture de la veille (journée UTC) sur Bitstamp, pour le candidat B du fil Trading. */
 export async function cloturesVeille(t) {
   const hier = (Math.floor(t / 86400) - 1) * 86400, out = {};
-  await Promise.all(BITSTAMP.filter((a) => a !== "USDC" && a !== "USDT").map(async (a) => {
+  await Promise.all(BITSTAMP.filter((a) => !a.startsWith("USD")).map(async (a) => {
     try {
       for (const b of await bougies(a, 86400, hier, 1)) if (Number(b.timestamp) === hier) out[a] = Number(b.close);
     } catch { /* actif sans clôture ce jour-là : simplement pas surveillé pour cette règle */ }

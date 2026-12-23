@@ -53,7 +53,7 @@ machine à entretenir.
 
 - `src/alertes.js` est la copie de `alertes.py` : `tests/test_parite.py` joue les mêmes prix dans les deux et compare chaque
   alerte. Une règle changée d'un côté doit l'être de l'autre.
-- Prix de Bitstamp (et non de Kraken, qui ne répond pas en direct à Cloudflare) ; OKX puis Hyperliquid pour comparer. Le
+- Prix de Bitstamp (et non de Kraken, qui ne répond pas en direct à Cloudflare), JUP et JLP de Jupiter ; OKX puis Hyperliquid pour comparer. Le
   suivi des fortes baisses sur Kraken (`chutes/`, `carnets/`) n'y est pas : il reste sur GitHub.
 - En plus : une alerte non partie est renvoyée dès que ntfy répond de nouveau, et une alerte
   enregistrée survit à un arrêt.
