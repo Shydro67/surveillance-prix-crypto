@@ -89,6 +89,11 @@ export class Veilleur extends DurableObject {
   async tour(t, etat) {
     if (etat.en_service !== undefined && etat.en_service !== this.enService) this.changerDeRole(etat);
     etat.en_service = this.enService;
+    const essai = this.env.ESSAI_TELEPHONE;                     // un texte nouveau dans ce réglage part une fois, même hors service
+    if (essai && essai !== etat.essai_telephone) {
+      etat.essai_telephone = essai;
+      etat.envois.push({ vers: "telephone", texte: essai, priorite: "high", depuis: Date.now(), essai: true });
+    }
     const { prix, okx, controle: [nom, controle], secours, soucis } = await relever(etat.jlp);
     for (const s of soucis) this.souci(etat, s);
     if (prix.JLP) etat.jlp = prix.JLP;
@@ -196,10 +201,11 @@ export class Veilleur extends DurableObject {
   async envoyer(t, etat) {
     const restants = [];
     for (const e of etat.envois) {
-      if (!this.enService) { this.souci(etat, `Non envoyé (essai), ${e.vers} : ${e.texte.slice(0, 80)}`); continue; }
+      if (!this.enService && !e.essai) { this.souci(etat, `Non envoyé (essai), ${e.vers} : ${e.texte.slice(0, 80)}`); continue; }
       try {
         if (e.vers === "fil") await reveiller(this.env, e.texte);
         else await this.ntfy(e, Date.now() - e.depuis > 90000);
+        etat.partis = [...(etat.partis ?? []), `${texteMinute(Date.now() / 1000)} ${e.vers} : accepté`].slice(-10);
       } catch (err) {
         this.souci(etat, `Envoi impossible (${e.vers}) : ${err.message}`);
         if (Date.now() - e.depuis < 2 * 3600 * 1000) restants.push(e);
@@ -297,7 +303,7 @@ export class Veilleur extends DurableObject {
     const compte = (table) => this.sql.exec(`SELECT count(*) AS n FROM ${table} WHERE t > ?`, etat.minute - 86400).one().n;
     const sante = {
       derniere_minute: texteMinute(etat.minute), minutes_24h: compte("minutes"), actions_24h: compte("hip3"), base_octets: this.sql.databaseSize,
-      envois_en_attente: etat.envois.length, dernier_enregistrement: etat.publie ?? null, soucis: etat.soucis,
+      envois_en_attente: etat.envois.length, derniers_envois: etat.partis ?? [], en_service: this.enService, dernier_enregistrement: etat.publie ?? null, soucis: etat.soucis,
     };
     const n = await publier(this.env, this.fichiers(etat), quoi, { [`${this.dossier}/etat_veilleur.json`]: JSON.stringify(sante, null, 1) + "\n" });
     etat.publie = `${texteMinute(Date.now() / 1000)} ${quoi} (${n} fichiers)`;

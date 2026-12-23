@@ -1,0 +1,24 @@
+name: Essai du téléphone
+
+# À la main : envoie un texte d'essai par ntfy depuis GitHub et affiche seulement si ntfy l'a accepté.
+on:
+  workflow_dispatch:
+    inputs:
+      texte:
+        description: "Texte d'essai (visible dans le dépôt public : rien de personnel)"
+        required: true
+
+permissions: {}
+
+jobs:
+  telephone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+      NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+      TEXTE: ${{ inputs.texte }}
+    steps:
+      - run: |
+          curl -s -o /dev/null -w 'ntfy répond %{http_code}\n' -H "Authorization: Bearer $NTFY_TOKEN" \
+            -H "Title: Argent - Prix crypto" -H "Priority: high" -d "$TEXTE" "https://ntfy.sh/$NTFY_TOPIC"

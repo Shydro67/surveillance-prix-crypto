@@ -206,3 +206,10 @@ test("mise en service après l'essai : un message, aucune alerte de l'essai repr
   assert.ok(m.tel.length >= 2 && /^BTC a perdu 13,3/.test(m.tel[1][2]));
   assert.ok(m.lignes("alertes.csv").length >= 1);
 });
+
+test("essai du téléphone : part une seule fois, même hors service, et l'envoi accepté est noté", async () => {
+  const m = new Monde({ env: { EN_SERVICE: "non", ESSAI_TELEPHONE: "Essai 1" } });
+  await m.avancer(70);
+  assert.deepEqual(m.tel.map((x) => x[2]), ["Essai 1"]);
+  assert.match(m.depot["essai/etat_veilleur.json"], /telephone : accepté/);
+});
