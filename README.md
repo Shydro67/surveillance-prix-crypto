@@ -38,6 +38,12 @@ cas semblables depuis 2022.
 | `rattrapages.csv` | Journal des minutes et heures comblées |
 | `etat_relais.json`, `etat_collectes.json` | Mémoire passée au tour suivant |
 
+## Flux continu (`flux/`, depuis le 23/12/2026)
+
+`flux/collecter.py` relève sans arrêt ce qu'on ne peut pas retrouver après coup : carnets d'ordres de huit places, options,
+positions liquidées, positions additionnées des gros comptes Hyperliquid, avis de StockTwits. Il tourne par `flux.yml` et enregistre
+toutes les 30 minutes dans la branche `donnees-flux` (un fichier `.jsonl.gz` par heure UTC), jamais dans `main`. Format en tête du script.
+
 Essais sans Internet : `python3 -m unittest discover tests` et `node --test "cloudflare/tests/*.test.mjs"` (Node 22 ou plus).
 
 ## Ailleurs que sur GitHub Actions

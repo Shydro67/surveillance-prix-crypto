@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Un tour de relevé : collecte en continu, enregistrement toutes les 30 minutes dans la branche « donnees-flux ».
+# La branche est séparée de main pour ne jamais gêner le relevé des prix.
+#   flux/tour.sh DUREE_SECONDES
+set -uo pipefail
+duree=${1:?durée en secondes}
+code=$(cd "$(dirname "$0")" && pwd)
+branche=donnees-flux
+dossier=$(mktemp -d)/flux
+
+if git fetch -q --depth 1 origin "$branche"; then
+  git worktree add -q -B "$branche" "$dossier" FETCH_HEAD || exit 1
+elif [ -z "$(git ls-remote --heads origin "$branche")" ] && [ "${CREER:-}" = "1" ]; then
+  git worktree add -q --detach "$dossier" && git -C "$dossier" checkout -q --orphan "$branche" && git -C "$dossier" rm -rfq . || exit 1
+else
+  echo "Branche $branche illisible : arrêt, pour ne rien écraser."; exit 1
+fi
+
+enregistrer() {
+  git -C "$dossier" add -A
+  git -C "$dossier" diff --cached --quiet && return 0
+  git -C "$dossier" commit -q -m "Flux $(date -u '+%Y-%m-%d %H:%M')"
+  for essai in 1 2 3; do
+    git -C "$dossier" push -q origin "$branche" && return 0
+    sleep $((essai * 10))
+  done
+  echo "Envoi raté : nouvel essai au prochain enregistrement."; return 1
+}
+
+python3 "$code/collecter.py" "$duree" "$dossier" &
+pid=$!
+trap 'kill -TERM $pid 2>/dev/null' TERM INT
+n=0
+while kill -0 $pid 2>/dev/null; do
+  sleep 10; n=$((n + 1))
+  if [ $((n % 180)) -eq 0 ]; then enregistrer || true; fi
+done
+wait $pid; statut=$?
+enregistrer && exit $statut

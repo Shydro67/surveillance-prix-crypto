@@ -1,0 +1,40 @@
+name: Flux de marché
+
+# Relevé continu de données publiques impossibles à retrouver après coup (flux/collecter.py), dans la branche donnees-flux.
+on:
+  schedule:
+    - cron: "41 */2 * * *"   # filet de sécurité : relance si la chaîne s'est arrêtée
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["flux/**", ".github/workflows/flux.yml"]
+
+concurrency:
+  group: flux
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  relever:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Relever pendant environ 5 h 40
+        env:
+          CREER: "1"   # crée la branche au tout premier tour
+        run: |
+          git config user.name "surveillance-prix"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          exec flux/tour.sh 20400
+      - name: Passer le relais au tour suivant
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run flux.yml -R "$GITHUB_REPOSITORY" --ref main
