@@ -15,6 +15,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | etales | 1 min | Hyperliquid : ordres étalés (TWAP) qui viennent d'être lancés (`x`) et ceux vus arrêtés (`fin`) |
 | prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure |
 | prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid |
+| prix_kraken | 30 min | Kraken Futures : par contrat, milieu du carnet et prix obtenu pour 5 000 $ à la vente et à l'achat (null si le carnet est trop court) |
 
 etales : une ligne de `x` = [heure de l'annonce en ms, contrat, sens (1 achat, -1 vente), taille en jetons, durée prévue en minutes,
 1 si l'ordre ne peut que fermer une position, numéro]. `t` dit quand le relevé l'a su. Jeton au comptant : « @107 » (son numéro) ;
@@ -186,6 +187,7 @@ def options(actif):
 # --- ordres étalés et prix obtenus ---------------------------------------------------------------------------------
 
 ETALES = "https://api.hypurrscan.io/twap/*"   # tous les ordres étalés lancés depuis 24 heures
+KRAKEN = "https://futures.kraken.com/derivatives/api/v3/"
 _etales = {"noms": [], "vus": {}}             # vus : numéro -> l'ordre était-il déjà arrêté ?
 
 
@@ -222,6 +224,32 @@ def prix1m(avec_volume=False, place=""):
     if avec_volume:
         r["v"] = {n: round(float(c["dayNtlVlm"])) for n, c in bons}
     return [r]
+
+
+def prix_obtenu(cote, dollars):
+    """Prix moyen d'un ordre au marché de `dollars` contre ce côté du carnet, meilleurs prix d'abord ; None si le carnet est trop court."""
+    reste, jetons = dollars, 0.0
+    for p, q in cote:
+        pris = min(reste, p * q)
+        jetons += pris / p
+        reste -= pris
+        if reste <= 0:
+            return float(f"{dollars / jetons:.6g}")
+    return None
+
+
+def prix_kraken():
+    x = {}
+    for t in lire(KRAKEN + "tickers")["tickers"]:
+        if not t["symbol"].startswith("PF_") or t.get("suspended") or float(t.get("volumeQuote") or 0) < 1e5:
+            continue
+        o = lire(KRAKEN + "orderbook?symbol=" + t["symbol"])["orderBook"]
+        achats, ventes = sorted(o["bids"], reverse=True), sorted(o["asks"])
+        if achats and ventes:
+            milieu = float(f"{(achats[0][0] + ventes[0][0]) / 2:.6g}")
+            x[t["symbol"][3:-3].replace("XBT", "BTC")] = [milieu, prix_obtenu(achats, 5000), prix_obtenu(ventes, 5000)]
+        time.sleep(0.15)
+    return [{"g": "prix_kraken", "x": x}]
 
 
 # --- portefeuilles et avis -----------------------------------------------------------------------------------------
@@ -283,6 +311,8 @@ def taches(minute):
     if minute % 5 == 0:
         l += [("contrats", contrats, ())]
         l += [(f"avis {a}", avis, (a,)) for a in ACTIFS]
+    if minute % 30 == 8:
+        l += [("prix kraken", prix_kraken, ())]
     if minute % 15 == 2:
         l += [(f"options {a}", options, (a,)) for a in ("BTC", "ETH")] + [("portefeuilles", portefeuilles, ())]
     return l

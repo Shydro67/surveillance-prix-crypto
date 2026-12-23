@@ -69,6 +69,20 @@ class Flux(unittest.TestCase):
         finally:
             c.lire = avant
 
+    def test_prix_obtenus_kraken(self):
+        def lire(url, *a, **k):
+            if url.endswith("tickers"):
+                return {"tickers": [{"symbol": "PF_XBTUSD", "volumeQuote": 2e5}, {"symbol": "PF_ABCUSD", "volumeQuote": 9e4},
+                                    {"symbol": "PF_DEFUSD", "volumeQuote": 2e5, "suspended": True}, {"symbol": "PI_XBTUSD", "volumeQuote": 9e9}]}
+            return {"orderBook": {"bids": [[98.0, 100], [99.0, 10]], "asks": [[102.0, 10], [101.0, 40]]}}
+        avant, c.lire = c.lire, lire
+        try:
+            # vente : 990 $ à 99 puis 4 010 $ à 98 ; achat : 4 040 $ à 101 puis 960 $ à 102
+            self.assertEqual(c.prix_kraken(), [{"g": "prix_kraken", "x": {"BTC": [100.0, 98.1964, 101.19]}}])
+        finally:
+            c.lire = avant
+        self.assertIsNone(c.prix_obtenu([[100.0, 1]], 5000))
+
     def test_ecriture_en_plusieurs_fois(self):
         with tempfile.TemporaryDirectory() as d:
             c.ecrire(d, [{"t": 0, "g": "a"}])
