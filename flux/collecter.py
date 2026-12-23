@@ -34,13 +34,11 @@ minutes, numéro, rapport]. `rapport` compare le prix limite de l'ordre au prix 
 (1 : prix du marché, 0,01 : aucune protection) ; loin de 1, c'est souvent un autre jeton du même nom. null : sigle introuvable partout.
 
 petit : montants demandés à CoW Swap, frais de réseau déduits ; aucun ordre n'est envoyé. `quoi` = achat : `n` numéro (celui de `cow`), `jeton`
-adresse du jeton, `usd` taille de l'ordre annoncé, `annonce` et `fin` en secondes (revente à la fin prévue, au moins 65 minutes et au plus
-72 heures après l'annonce), `recu` quantité brute de jetons pour 1 000 $, `prix` payé par jeton en dollars, `retour` dollars rendus par une revente immédiate, `eth` prix de
-l'ETH. vente : `rend` dollars rendus à la fin, `eth`. rate : `etape` (achat ou vente) jamais obtenue, et la dernière erreur.
-Tous ces achats, ouverts (`suivis`) et finis (`finis`), sont aussi dans un seul petit fichier : DOSSIER/petits.json.
-
-updown : `x` = {« BTC5 » (crypto et durée du marché en cours) : [hausse pour 5 $, 25 $, 100 $, baisse pour 5 $, 25 $, 100 $]}, prix moyen d'une part
-en montant le carnet de vente, null s'il est trop court. `lu` : heure exacte de la lecture. Le départ du marché s'en déduit (multiple de sa durée).
+adresse du jeton, `sigle` avec ses minuscules (TSLAon est une action), `usd` taille de l'ordre annoncé, `annonce` et `fin` en secondes (revente
+à la fin prévue, au moins 65 minutes et au plus 72 heures après l'annonce), `recu` quantité brute de jetons pour 1 000 $, `prix` payé par jeton
+en dollars, `retour` dollars rendus par une revente immédiate, `eth` prix de l'ETH. vente : `rend` dollars rendus à la fin, `eth`. rate :
+`etape` (achat ou vente) jamais obtenue, et la dernière erreur. Tous ces achats, ouverts (`suivis`) et finis (`finis`), sont aussi réunis dans
+un seul petit fichier : DOSSIER/petits.json.
 
 Hyperliquid : prix arrondis à 4 chiffres dans `carnet`, prix exact dans `contrats`. Upbit : montants en wons.
 Une profondeur vaut null quand le carnet reçu ne va pas assez loin : jamais un total partiel. Une source en panne est
@@ -376,7 +374,7 @@ BASES = {"dac17f958d2ee523a2206206994597c13d831ec7": "USD", "a0b86991c6218b36c1d
          "4c9edd5852cd905f086c759e8383e09bff1e68b3": "USD", "6c3ea9036406852006290770bedfcaba0e23a0e8": "USD",   # USDe, PYUSD
          "c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2": "ETH", "e" * 40: "ETH",                                     # WETH, ETH
          "2260fac5e5542a773aa44fbcfedf7c193bc2c599": "BTC", "cbb7c0000ab88b473b1f5afd9ef808440eed33bf": "BTC"}   # WBTC, cbBTC
-_cow = {"bloc": 0, "jetons": {"e" * 40: ("ETH", 18)}, "ouverts": {}}     # ouverts : numéro -> (fin prévue en s, compte, empreinte du plan)
+_cow = {"bloc": 0, "jetons": {"e" * 40: ("ETH", 18)}, "noms": {}, "ouverts": {}}     # ouverts : numéro -> (fin prévue en s, compte, empreinte du plan)
 
 
 def ethereum(*appels):
@@ -414,7 +412,8 @@ def jetons_cow(adresses):
         for i, a in enumerate(neufs):
             b = bytes.fromhex(r[2 * i][2:])
             sigle = b[64:64 + int.from_bytes(b[32:64], "big")] if len(b) >= 96 else b.rstrip(b"\0")
-            _cow["jetons"][a] = (sigle.decode(errors="ignore").upper(), int(r[2 * i + 1], 16))
+            _cow["noms"][a] = sigle.decode(errors="ignore")
+            _cow["jetons"][a] = (_cow["noms"][a].upper(), int(r[2 * i + 1], 16))
     return _cow["jetons"]
 
 
@@ -464,10 +463,11 @@ def echange(vend, achete, quantite):
 
 def suivre(plan, ligne):
     """Retient un achat annoncé d'au moins 20 000 $ sur au moins 30 minutes, vu moins d'une heure après son annonce."""
-    _, sigle, sens, taille, minutes, n, _ = ligne
+    _, _, sens, taille, minutes, n, _ = ligne
     if sens == 1 and taille >= 20000 and minutes >= 30 and time.time() - plan["ts"] < 3600 and n not in _petits["vus"]:
         _petits["vus"] = _petits["vus"][-199:] + [n]
-        _petits["suivis"][n] = {"jeton": "0x" + plan["achete"], "sigle": sigle, "decimales": _cow["jetons"][plan["achete"]][1], "usd": taille, "annonce": plan["ts"],
+        _petits["suivis"][n] = {"jeton": "0x" + plan["achete"], "sigle": _cow["noms"][plan["achete"]], "decimales": _cow["jetons"][plan["achete"]][1],
+                                "usd": taille, "annonce": plan["ts"],
                                 "fin": plan["ts"] + min(max(plan["fin"] - plan["ts"], 3900), 72 * 3600)}
 
 
