@@ -12,6 +12,11 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | options | 15 min | Deribit : volatilité attendue selon le prix d'exercice et l'échéance, encours et volumes vente / achat |
 | portefeuilles | 15 min | Hyperliquid : positions additionnées des 100 comptes les plus gagnants et des 100 plus perdants du mois |
 | avis | 5 min | StockTwits : messages récents classés haussiers ou baissiers par leurs auteurs (heure et avis seulement) |
+| etales | 1 min | Hyperliquid : ordres étalés (TWAP) qui viennent d'être lancés (`x`) et ceux vus arrêtés (`fin`) |
+| prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure |
+
+etales : une ligne de `x` = [heure de l'annonce en ms, contrat, sens (1 achat, -1 vente), taille en jetons, durée prévue en minutes,
+1 si l'ordre ne peut que fermer une position, numéro]. `t` dit quand le relevé l'a su. Contrats de la place principale seulement.
 
 Hyperliquid : prix arrondis à 4 chiffres dans `carnet`, prix exact dans `contrats`. Upbit : montants en wons.
 Une profondeur vaut null quand le carnet reçu ne va pas assez loin : jamais un total partiel. Une source en panne est
@@ -176,6 +181,47 @@ def options(actif):
     return [{"g": "options", "a": actif, "x": resume_options(d["result"], time.time())}]
 
 
+# --- ordres étalés et prix obtenus ---------------------------------------------------------------------------------
+
+ETALES = "https://api.hypurrscan.io/twap/*"   # tous les ordres étalés lancés depuis 24 heures
+_etales = {"noms": [], "vus": {}}             # vus : numéro -> l'ordre était-il déjà arrêté ?
+
+
+def tri_etales(ordres, noms, vus, maintenant):
+    """Ordres neufs et ordres arrêtés depuis le dernier passage. Au premier passage, les ordres de plus de 15 minutes ne sont pas des nouveautés."""
+    premier, neufs, finis = not vus, [], []
+    for o in ordres:
+        w, numero = o["action"]["twap"], o["hash"][2:14]
+        if w["a"] >= len(noms):                # comptant et places tierces
+            continue
+        if numero not in vus and (not premier or maintenant - o["time"] / 1000 < 900):
+            neufs.append([o["time"], noms[w["a"]], 1 if w["b"] else -1, float(w["s"]), w["m"], int(w["r"]), numero])
+        if o.get("ended") and not vus.get(numero):
+            finis.append(numero)
+        vus[numero] = bool(o.get("ended"))
+    presents = {o["hash"][2:14] for o in ordres}
+    for numero in [k for k in vus if k not in presents]:
+        del vus[numero]
+    return neufs, finis
+
+
+def etales():
+    ordres = lire(ETALES, delai=25)
+    if not _etales["noms"] or any(len(_etales["noms"]) <= o["action"]["twap"]["a"] < 10000 for o in ordres):
+        _etales["noms"] = [u["name"] for u in lire(HL, {"type": "meta"})["universe"]]
+    neufs, finis = tri_etales(ordres, _etales["noms"], _etales["vus"], time.time())
+    return [{"g": "etales", "x": sorted(neufs), "fin": finis}] if neufs or finis else []
+
+
+def prix1m(avec_volume=False):
+    meta, ctx = lire(HL, {"type": "metaAndAssetCtxs"})
+    bons = [(u["name"], c) for u, c in zip(meta["universe"], ctx) if c.get("midPx") and c.get("impactPxs")]
+    r = {"g": "prix1m", "x": {n: [float(c["midPx"]), *map(float, c["impactPxs"])] for n, c in bons if float(c["dayNtlVlm"]) >= 1e6}}
+    if avec_volume:
+        r["v"] = {n: round(float(c["dayNtlVlm"])) for n, c in bons}
+    return [r]
+
+
 # --- portefeuilles et avis -----------------------------------------------------------------------------------------
 
 _groupes = {"jour": None}
@@ -231,6 +277,7 @@ def taches(minute):
     """(nom, fonction, arguments) à faire à cette minute."""
     l = [(f"carnet {p} {a}", carnet, (p, a)) for p in PLACES for a in ACTIFS]
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
+    l += [("etales", etales, ()), ("prix1m", prix1m, (minute % 30 == 0,))]
     if minute % 5 == 0:
         l += [("contrats", contrats, ())]
         l += [(f"avis {a}", avis, (a,)) for a in ACTIFS]
@@ -270,7 +317,7 @@ def main(duree, dossier):
     while time.time() < fin and not arret["demande"]:
         minute = int(time.time() // 60)
         for t in taches(minute % 60):
-            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis")) else lents).submit(executer, t))
+            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "prix1m")) else lents).submit(executer, t))
         while int(time.time() // 60) == minute and time.time() < fin and not arret["demande"]:
             time.sleep(0.5)
         finis = [f for f in en_cours if f.done()]

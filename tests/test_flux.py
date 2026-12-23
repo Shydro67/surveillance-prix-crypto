@@ -43,6 +43,30 @@ class Flux(unittest.TestCase):
              for i, (v, p) in enumerate([("3e5", "5"), ("3e5", "-7"), ("1e5", "99"), ("3e5", "1")])]
         self.assertEqual(c.choisir(l), {"perdants": ["1"], "gagnants": ["3", "0"]})
 
+    def test_ordres_etales(self):
+        def o(n, t, a=0, fin=None):
+            return {"time": t * 1000, "hash": f"0x{n:012d}" + "0" * 52, "ended": fin,
+                    "action": {"twap": {"a": a, "b": True, "s": "1.5", "m": 30, "r": False}}}
+        vus, noms = {}, ["BTC", "HYPE"]
+        neufs, finis = c.tri_etales([o(1, 1000), o(2, 9900, 1), o(3, 9950, 10107), o(4, 5000, fin="error")], noms, vus, 10000)
+        self.assertEqual(neufs, [[9900000, "HYPE", 1, 1.5, 30, 0, "000000000002"]])     # 1 : ancien au premier passage ; 3 : comptant
+        self.assertEqual(finis, ["000000000004"])
+        neufs, finis = c.tri_etales([o(1, 1000, fin="error"), o(2, 9900, 1), o(5, 8000)], noms, vus, 10060)
+        self.assertEqual([n[-1] for n in neufs], ["000000000005"])                      # ensuite, tout numéro inconnu est une nouveauté
+        self.assertEqual(finis, ["000000000001"])                                      # une seule fois
+        self.assertEqual(set(vus), {"000000000001", "000000000002", "000000000005"})   # ceux de plus de 24 heures sont oubliés
+
+    def test_prix_obtenus(self):
+        d = [{"universe": [{"name": "A"}, {"name": "B"}, {"name": "C"}]},
+             [{"midPx": "10", "impactPxs": ["9.9", "10.2"], "dayNtlVlm": "2e6"}, {"midPx": None, "impactPxs": None, "dayNtlVlm": "9e9"},
+              {"midPx": "1", "impactPxs": ["0.9", "1.1"], "dayNtlVlm": "5"}]]
+        avant, c.lire = c.lire, lambda *a, **k: d
+        try:
+            self.assertEqual(c.prix1m(), [{"g": "prix1m", "x": {"A": [10.0, 9.9, 10.2]}}])
+            self.assertEqual(c.prix1m(True)[0]["v"], {"A": 2000000, "C": 5})
+        finally:
+            c.lire = avant
+
     def test_ecriture_en_plusieurs_fois(self):
         with tempfile.TemporaryDirectory() as d:
             c.ecrire(d, [{"t": 0, "g": "a"}])
