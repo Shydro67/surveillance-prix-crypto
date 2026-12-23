@@ -1,3 +1,4 @@
 horodatage_utc,genre,actif,prix,detail
 2026-12-22 20:30,volatilite,BTC,46523.12,"BTC +2,5 % en 15 min (45395.05 -> 46523.12 $). Depuis 2022, 103 cas semblables : 24 h après, prix plus haut dans 51 % des cas, mais encore 5 % de baisse en route dans 29 % des cas."
 2026-12-22 22:05,hausse_48h,BTC,48276.74,"BTC a gagné 8,1 % depuis son plus bas de 48 h (44660.50 -> 48276.74 $)."
+2026-12-23 01:38,ecart_sources,JUP,0.1855,"JUP : Bitstamp 0.1855 $ et Hyperliquid 0.1934 $ (−4,1 %)"
