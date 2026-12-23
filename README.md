@@ -63,3 +63,8 @@ machine à entretenir.
 - `.github/workflows/sonde.yml` (à la main) vérifie que les sites de prix répondent au réseau de Cloudflare.
 
 Les réglages sensibles (jetons, canal, paliers) sont dans les Secrets du dépôt, jamais dans le code.
+
+## Carnets des tours 5 et 15 minutes (relevé temporaire, décembre 2026)
+
+`carnets_5_15/enregistrer.py`, lancé à la main par `.github/workflows/carnets_5_15.yml`, note chaque seconde les carnets
+publics des tours « up or down » de sept cryptos. Lecture seule, sans clé. Les fichiers sont joints aux passages, 30 jours.
