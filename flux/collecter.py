@@ -28,8 +28,8 @@ parole : une ligne de `x` = [numéro de l'ordre (celui de `etales`), part, nombr
 étalés que ce compte a déjà terminés, `nombre` = combien il y en a. null : pas de passé connu. Le compte lui-même n'est pas noté.
 
 cow : une ligne de `x` = [heure du bloc de l'annonce en ms, sigle du jeton, sens (1 achat, -1 vente), taille en dollars, durée prévue en
-minutes, numéro, rapport]. `rapport` compare le prix limite de l'ordre au prix du même sigle chez Binance ou Hyperliquid (1 : prix du
-marché, 0,01 : aucune protection) ; loin de 1, c'est souvent un autre jeton du même nom. null : sigle introuvable sur ces deux places.
+minutes, numéro, rapport]. `rapport` compare le prix limite de l'ordre au prix du même sigle chez Binance, sinon Hyperliquid, sinon Gate
+(1 : prix du marché, 0,01 : aucune protection) ; loin de 1, c'est souvent un autre jeton du même nom. null : sigle introuvable partout.
 
 Hyperliquid : prix arrondis à 4 chiffres dans `carnet`, prix exact dans `contrats`. Upbit : montants en wons.
 Une profondeur vaut null quand le carnet reçu ne va pas assez loin : jamais un total partiel. Une source en panne est
@@ -367,11 +367,15 @@ def jetons_cow(adresses):
 
 
 def prix_sigles(sigles):
-    """Prix en dollars des sigles connus de Binance (comptant), sinon de Hyperliquid."""
+    """Prix en dollars des sigles connus de Binance (comptant), sinon de Hyperliquid, sinon de Gate."""
     p = {x["symbol"][:-4]: float(x["price"]) for x in lire("https://data-api.binance.vision/api/v3/ticker/price") if x["symbol"].endswith("USDT")}
     if any(s not in p for s in sigles):
         for nom, v in lire(HL, {"type": "allMids"}).items():
             p.setdefault(nom[1:] if nom[0] == "k" else nom, float(v) / (1000 if nom[0] == "k" else 1))
+    if any(s not in p for s in sigles):
+        for x in lire("https://api.gateio.ws/api/v4/spot/tickers"):
+            if x["currency_pair"].endswith("_USDT") and float(x["last"] or 0):
+                p.setdefault(x["currency_pair"][:-5], float(x["last"]))
     return p
 
 
@@ -404,7 +408,7 @@ def cow():
     seuls = [(j, p) for j, p in lus if bool(BASES.get(p["vend"])) != bool(BASES.get(p["achete"]))]
     x = []
     if seuls:
-        prix = prix_sigles({jetons[a][0] for _, p in seuls for a in (p["vend"], p["achete"])})
+        prix = prix_sigles({jetons[a][0] for _, p in seuls for a in (p["vend"], p["achete"]) if a not in BASES})
         x = [ligne_cow(p, jetons, prix) for _, p in seuls if not premier or maintenant - p["ts"] < 900]
         for (j, p), empreinte in zip(seuls, ethereum(*[lecture(PLANS, "0x5500079d" + j["data"][2:]) for j, _ in seuls])):
             _cow["ouverts"][p["numero"]] = (p["fin"], j["topics"][1][2:], empreinte[2:])
