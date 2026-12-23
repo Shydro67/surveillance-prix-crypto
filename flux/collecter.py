@@ -19,7 +19,8 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | prix_kraken | 30 min | Kraken Futures : par contrat, milieu du carnet et prix obtenu pour 5 000 $ à la vente et à l'achat (null si le carnet est trop court) |
 
 etales : une ligne de `x` = [heure de l'annonce en ms, contrat, sens (1 achat, -1 vente), taille en jetons, durée prévue en minutes,
-1 si l'ordre ne peut que fermer une position, numéro]. `t` dit quand le relevé l'a su. Jeton au comptant : « @107 » (son numéro) ;
+1 si l'ordre ne peut que fermer une position, numéro]. Un ordre qui attend un prix pour partir a un huitième élément : [ce prix, 1 s'il
+part au-dessus, -1 au-dessous] ; il ne partira peut-être jamais. `t` dit quand le relevé l'a su. Jeton au comptant : « @107 » (son numéro) ;
 contrat d'une place tierce : « #110003 » (son numéro officiel).
 
 cow : une ligne de `x` = [heure du bloc de l'annonce en ms, sigle du jeton, sens (1 achat, -1 vente), taille en dollars, durée prévue en
@@ -204,7 +205,9 @@ def tri_etales(ordres, noms, vus, maintenant):
         if numero not in vus and (not premier or maintenant - o["time"] / 1000 < 900):
             a = w["a"]
             nom = noms[a] if a < len(noms) else f"@{a - 10000}" if 10000 <= a < 100000 else f"#{a}"
-            neufs.append([o["time"], nom, 1 if w["b"] else -1, float(w["s"]), w["m"], int(w["r"]), numero])
+            depart = (o["action"].get("details") or {}).get("t")
+            neufs.append([o["time"], nom, 1 if w["b"] else -1, float(w["s"]), w["m"], int(w["r"]), numero]
+                         + ([[float(depart["p"]), 1 if depart["a"] else -1]] if depart else []))
         if o.get("ended") and not vus.get(numero):
             finis.append(numero)
         vus[numero] = bool(o.get("ended"))
