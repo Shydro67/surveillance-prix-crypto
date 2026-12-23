@@ -44,6 +44,12 @@ cas semblables depuis 2022.
 positions liquidées, ordres étalés annoncés (Hyperliquid et CoW Swap), positions additionnées des gros comptes Hyperliquid, avis de StockTwits. Il tourne par `flux.yml` et enregistre
 toutes les 30 minutes dans la branche `donnees-flux` (un fichier `.jsonl.gz` par heure UTC), jamais dans `main`. Format en tête du script.
 
+## Achats annoncés (`achats/`, depuis le 23/12/2026)
+
+`achats/suivre.py` suit, sans argent, les gros achats de petits jetons annoncés d'avance sur Ethereum, Base, Arbitrum, Gnosis et
+BNB Chain : ce qu'on en sait cinq minutes après l'annonce, puis ce qu'un achat simulé de 1 000 $ a rapporté à la fin prévue. Tout
+se lit sur les chaînes, sans compte. Il tourne par `achats.yml` toutes les deux heures et écrit dans la branche `donnees-achats`.
+
 Essais sans Internet : `python3 -m unittest discover tests` et `node --test "cloudflare/tests/*.test.mjs"` (Node 22 ou plus).
 
 ## Ailleurs que sur GitHub Actions

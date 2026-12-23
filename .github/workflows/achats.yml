@@ -1,0 +1,43 @@
+name: Achats annoncés
+
+# Suit, sans argent, les gros achats de petits jetons annoncés sur cinq chaînes (achats/suivre.py). Résultats dans la branche donnees-achats.
+on:
+  schedule:
+    - cron: "13 */2 * * *"   # un passage sauté ne perd rien : le suivant reprend où le dernier s'est arrêté
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["achats/**", ".github/workflows/achats.yml"]
+
+concurrency:
+  group: achats
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  suivre:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Lire les annonces, acheter et revendre pour de faux, enregistrer
+        run: |
+          git config user.name "surveillance-prix"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          donnees="$RUNNER_TEMP/achats"
+          if git fetch -q --depth 1 origin donnees-achats; then
+            git worktree add -q -B donnees-achats "$donnees" FETCH_HEAD
+          else   # tout premier passage. Si la branche existe et n'a pas répondu, l'envoi sera refusé : rien n'est écrasé
+            git worktree add -q --orphan -b donnees-achats "$donnees"
+          fi
+          python3 -u achats/suivre.py "$donnees"
+          cd "$donnees"
+          git add -A
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Achats $(date -u '+%Y-%m-%d %H:%M')"
+          git push -q origin donnees-achats
