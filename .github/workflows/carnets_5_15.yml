@@ -1,0 +1,44 @@
+name: Carnets des tours 5 et 15 minutes
+
+# Relevé temporaire (48 h, à partir du 23/12/2026) : données publiques, sans clé ni ordre. Le résultat est rangé
+# dans les fichiers joints au passage (« artifacts »), jamais dans le dépôt.
+on:
+  workflow_dispatch:
+    inputs:
+      restants:
+        description: "Passages de 5 h 45 encore à faire, celui-ci compris (9 au plus)"
+        default: "1"
+
+concurrency:
+  group: carnets-5-15
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  enregistrer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python carnets_5_15/enregistrer.py 20700 carnets.jsonl.gz
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: carnets-${{ github.run_id }}
+          path: carnets.jsonl.gz
+          retention-days: 30
+      - name: Passage suivant
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESTANTS: ${{ inputs.restants }}
+        run: |
+          n=$((RESTANTS - 1))
+          if [ "$n" -ge 1 ] && [ "$n" -le 8 ]; then
+            gh workflow run carnets_5_15.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f restants="$n"
+          fi
