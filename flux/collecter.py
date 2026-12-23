@@ -17,6 +17,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | cow | 1 min | CoW Swap (Ethereum) : ordres étalés d'un seul jeton contre dollars, ETH ou BTC, qui viennent d'être annoncés (`x`) ou annulés (`fin`) |
 | prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure |
 | prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid |
+| updown | 2 par min | Polymarket : ce que coûte la hausse ou la baisse de 7 cryptos sur les marchés de 5 et 15 minutes en cours, à la seconde 10 et à la seconde 20 |
 | prix_kraken | 30 min | Kraken Futures : par contrat, milieu du carnet et prix obtenu pour 5 000 $ à la vente et à l'achat (null si le carnet est trop court) |
 
 etales : une ligne de `x` = [heure de l'annonce en ms, contrat, sens (1 achat, -1 vente), taille en jetons, durée prévue en minutes,
@@ -30,6 +31,9 @@ parole : une ligne de `x` = [numéro de l'ordre (celui de `etales`), part, nombr
 cow : une ligne de `x` = [heure du bloc de l'annonce en ms, sigle du jeton, sens (1 achat, -1 vente), taille en dollars, durée prévue en
 minutes, numéro, rapport]. `rapport` compare le prix limite de l'ordre au prix du même sigle chez Binance, sinon Hyperliquid, sinon Gate
 (1 : prix du marché, 0,01 : aucune protection) ; loin de 1, c'est souvent un autre jeton du même nom. null : sigle introuvable partout.
+
+updown : `x` = {« BTC5 » (crypto et durée du marché en cours) : [hausse pour 5 $, 25 $, 100 $, baisse pour 5 $, 25 $, 100 $]}, prix moyen d'une part
+en montant le carnet de vente, null s'il est trop court. `lu` : heure exacte de la lecture. Le départ du marché s'en déduit (multiple de sa durée).
 
 Hyperliquid : prix arrondis à 4 chiffres dans `carnet`, prix exact dans `contrats`. Upbit : montants en wons.
 Une profondeur vaut null quand le carnet reçu ne va pas assez loin : jamais un total partiel. Une source en panne est
@@ -298,6 +302,47 @@ def prix_obtenu(cote, dollars):
     return None
 
 
+UPDOWN = ("BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "HYPE")
+_jetons = {}        # marché -> numéros officiels de ses deux côtés, hausse puis baisse
+
+
+def marches_updown(t):
+    """{« BTC5 » : nom officiel du marché en cours à l'heure t}."""
+    return {f"{a}{h}": f"{a.lower()}-updown-{h}m-{int(t // (60 * h) * 60 * h)}" for a in UPDOWN for h in (5, 15)}
+
+
+def chercher_jetons(noms):
+    manquent = [n for n in noms if n not in _jetons]
+    if manquent:
+        for e in lire("https://gamma-api.polymarket.com/events?limit=50&" + "&".join("slug=" + n for n in manquent)):
+            m = e["markets"][0]
+            cotes = dict(zip(map(str.lower, json.loads(m["outcomes"])), json.loads(m["clobTokenIds"])))
+            _jetons[e["slug"]] = (cotes["up"], cotes["down"])
+
+
+def prix_updown(marches):
+    """Prix des deux côtés de chaque marché, tous les carnets lus en une seule demande."""
+    connus = {nom: _jetons[m] for nom, m in marches.items() if m in _jetons}
+    carnets = {c["asset_id"]: sorted((float(o["price"]), float(o["size"])) for o in c["asks"])
+               for c in lire("https://clob.polymarket.com/books", [{"token_id": j} for cotes in connus.values() for j in cotes])}
+    prix = {nom: [prix_obtenu(carnets.get(j, []), d) for j in cotes for d in (5, 25, 100)] for nom, cotes in connus.items()}
+    return {nom: [p and round(p, 4) for p in ps] for nom, ps in prix.items()}
+
+
+def updown(secondes=(10, 20)):
+    debut, lignes = time.time() // 60 * 60, []
+    marches = marches_updown(debut)
+    chercher_jetons(marches.values())
+    for s in secondes:
+        time.sleep(max(0, debut + s - time.time()))
+        lignes.append({"g": "updown", "lu": round(time.time(), 1), "x": prix_updown(marches)})
+    suivants = marches_updown(debut + 300).values()          # connus d'avance : rien à chercher au départ du marché
+    for m in [m for m in _jetons if m not in suivants and m not in marches.values()]:
+        del _jetons[m]
+    chercher_jetons(suivants)
+    return lignes
+
+
 def prix_kraken():
     x = {}
     for t in lire(KRAKEN + "tickers")["tickers"]:
@@ -476,7 +521,8 @@ def taches(minute):
     """(nom, fonction, arguments) à faire à cette minute."""
     l = [(f"carnet {p} {a}", carnet, (p, a)) for p in PLACES for a in ACTIFS]
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
-    l += [("etales", etales, ()), ("parole", parole, ()), ("cow", cow, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz"))]
+    l += [("etales", etales, ()), ("parole", parole, ()), ("cow", cow, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz")),
+          ("updown", updown, ())]
     if minute % 5 == 0:
         l += [("contrats", contrats, ())]
         l += [(f"avis {a}", avis, (a,)) for a in ACTIFS]
@@ -518,7 +564,7 @@ def main(duree, dossier):
     while time.time() < fin and not arret["demande"]:
         minute = int(time.time() // 60)
         for t in taches(minute % 60):
-            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "parole", "cow", "prix1m")) else lents).submit(executer, t))
+            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "parole", "cow", "prix1m", "updown")) else lents).submit(executer, t))
         while int(time.time() // 60) == minute and time.time() < fin and not arret["demande"]:
             time.sleep(0.5)
         finis = [f for f in en_cours if f.done()]
