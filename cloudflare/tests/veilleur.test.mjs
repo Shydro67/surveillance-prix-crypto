@@ -13,6 +13,7 @@ registerHooks({                                     // ce que Cloudflare fournit
     ? { format: "module", source: "export default " + fs.readFileSync(new URL(url), "utf8"), shortCircuit: true } : suite(url, contexte)),
 });
 const { Veilleur } = await import("../src/index.js");
+const { dechiffrer } = await import("../../.github/relais.mjs");
 const { fusionner } = await import("../src/github.js");
 const { BITSTAMP } = await import("../src/sources.js");
 
@@ -23,7 +24,7 @@ const reponse = (o, statut = 200) => new Response(typeof o === "string" ? o : JS
 /** Un monde simulé : `prix(actif, minute)` donne les prix, `pannes` les sites muets. */
 class Monde {
   constructor({ prix = (a) => BASE[a], pannes = () => [], env = {} } = {}) {
-    Object.assign(this, { prix, pannes, horloge: DEBUT, alarme: null, tel: [], reveils: [], commits: [], depot: {}, appels: 0, max: 0, tete: "t0" });
+    Object.assign(this, { prix, pannes, horloge: DEBUT, alarme: null, tel: [], relais: [], reveils: [], commits: [], depot: {}, appels: 0, max: 0, tete: "t0" });
     this.db = new DatabaseSync(":memory:");
     this.env = { DEPOT: "x/y", BOITE_PR: "1", EN_SERVICE: "oui", NTFY_TOPIC: "c", NTFY_TOKEN: "j", JETON_GITHUB: "g", PALIERS: "[]", ...env };
     this.redemarrer();
@@ -63,6 +64,12 @@ class Monde {
     if (h === "api.coingecko.com") return reponse({});
     if (h === "api.github.com") {
       const p = u.pathname.slice("/repos/x/y".length), corps = init.body ? JSON.parse(init.body) : null;
+      if (p.endsWith("/telephone.txt")) {
+        if (init.method !== "PUT") return this.depot[p.slice(10)] ? reponse({ sha: "s" }) : reponse("", 404);
+        this.depot[p.slice(10)] = corps.content;
+        this.relais.push([m, dechiffrer(Buffer.from(corps.content, "base64").toString(), "j")]);
+        return reponse({});
+      }
       if (p === "/git/ref/heads/main") return reponse({ object: { sha: this.tete } });
       if (p.startsWith("/contents/")) return this.depot[p.slice(10)] ? reponse(this.depot[p.slice(10)]) : reponse("", 404);
       if (p === "/git/trees") { this.arbre = corps.tree; return reponse({ sha: "a" }); }
@@ -140,11 +147,18 @@ test("Bitstamp muet : OKX prend le relais ; tout muet 10 minutes : le téléphon
   assert.match(m.depot["donnees/rattrapages.csv"], /Bitstamp bougies 1 min/);
 });
 
-test("ntfy en panne : l'alerte part dès son retour, avec son heure", async () => {
-  const m = new Monde({ prix: (a, i) => (a === "BTC" && i >= 50 ? 42000 : BASE[a]), pannes: (i) => (i < 65 ? ["ntfy.sh"] : []) });
+test("ntfy refuse Cloudflare : l'alerte passe par GitHub, chiffrée ; les deux en panne : elle part au retour, avec son heure", async () => {
+  const prix = (a, i) => (a === "BTC" && i >= 50 ? 42000 : BASE[a]);
+  const m = new Monde({ prix, pannes: () => ["ntfy.sh"] });
   await m.avancer(90);
-  assert.equal(m.tel.length, 1);
-  assert.match(m.tel[0][2], /^\(alerte de \d\d:\d\d\) BTC/);
+  assert.equal(m.relais.length, 1);
+  assert.match(m.relais[0][1].texte, /^BTC −/);
+  assert.ok(m.relais[0][0] <= 51 && m.relais[0][1].priorite === "high");
+  assert.ok(!Buffer.from(m.depot["donnees/telephone.txt"], "base64").toString().includes("BTC"));
+  const n = new Monde({ prix, pannes: (i) => (i < 65 ? ["ntfy.sh", "api.github.com"] : []) });
+  await n.avancer(90);
+  assert.equal(n.tel.length, 1);
+  assert.match(n.tel[0][2], /^\(alerte de \d\d:\d\d\) BTC/);
 });
 
 test("GitHub en panne puis conflit : l'heure est enregistrée plus tard, sans rien perdre", async () => {
@@ -211,5 +225,5 @@ test("essai du téléphone : part une seule fois, même hors service, et l'envoi
   const m = new Monde({ env: { EN_SERVICE: "non", ESSAI_TELEPHONE: "Essai 1" } });
   await m.avancer(70);
   assert.deepEqual(m.tel.map((x) => x[2]), ["Essai 1"]);
-  assert.match(m.depot["essai/etat_veilleur.json"], /telephone : accepté/);
+  assert.match(m.depot["essai/etat_veilleur.json"], /telephone : accepté par ntfy/);
 });

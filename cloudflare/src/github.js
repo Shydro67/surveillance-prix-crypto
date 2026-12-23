@@ -71,6 +71,18 @@ export async function publier(env, fichiers, message, entiers = {}) {
   }
 }
 
+/** Notification confiée à GitHub quand ntfy refuse Cloudflare : le fichier chiffré déclenche .github/workflows/relais.yml.
+ *  Le texte est chiffré avec une clé tirée du jeton ntfy, car il peut contenir un palier et le dépôt est public. */
+export async function relayer(env, chemin, message) {
+  const cle = await crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`relais ${env.NTFY_TOKEN}`)), "AES-GCM", false, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const secret = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, cle, new TextEncoder().encode(JSON.stringify(message))));
+  const colis = btoa(String.fromCharCode(...iv, ...secret));
+  let sha;
+  try { sha = (await appel(env, `/contents/${chemin}?ref=main`)).sha; } catch (e) { if (e.statut !== 404) throw e; }
+  await appel(env, `/contents/${chemin}`, { methode: "PUT", corps: { message: "Notification à relayer", content: btoa(colis), branch: "main", ...(sha ? { sha } : {}) } });
+}
+
 /** Commentaire sur la boîte aux lettres (pull request) : réveille le fil Claude abonné. */
 export async function reveiller(env, texte) {
   if (env.JETON_GITHUB && env.BOITE_PR) await appel(env, `/issues/${env.BOITE_PR}/comments`, { methode: "POST", corps: { body: texte } });

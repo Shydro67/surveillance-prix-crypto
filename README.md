@@ -65,9 +65,9 @@ machine à entretenir.
   enregistrée survit à un arrêt.
 - Mise en ligne par `.github/workflows/deployer.yml`, avec deux Secrets de plus : `CLOUDFLARE_API_TOKEN` (modèle « Edit
   Cloudflare Workers »), `JETON_GITHUB` (droits Contents et Pull requests en écriture sur ce seul dépôt).
-- **En service depuis le 23/12/2026** (`EN_SERVICE` « oui » dans `wrangler.jsonc`) ; le workflow « Surveillance des prix » est
-  désactivé. Retour en arrière : `EN_SERVICE` « non » (essai sans alerte, fichiers dans `essai/`), puis réactiver ce workflow.
-- `chutes/` et `carnets/` ne sont plus alimentés depuis cette date.
+- `EN_SERVICE` vaut « non » dans `wrangler.jsonc` : essai à côté du relevé GitHub, sans alerte, fichiers dans `essai/`. Passage
+  tenté le 23/12/2026 de 7 h 30 à 7 h 53, annulé : ntfy refusait les notifications venues de Cloudflare (429).
+- Depuis, une notification refusée passe par GitHub : fichier chiffré, puis `.github/workflows/relais.yml` l'envoie.
 - `.github/workflows/sonde.yml` (à la main) vérifie que les sites de prix répondent au réseau de Cloudflare.
 
 **Relevé de marché** (carnets, options, gros comptes) : `flux/` tourne sur GitHub ; `cloudflare_flux/` est sa version Cloudflare,

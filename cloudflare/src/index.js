@@ -12,7 +12,7 @@
 import { DurableObject } from "cloudflare:workers";
 import contexte from "../../contexte_alertes.json";
 import { Vigie, fmt, message } from "./alertes.js";
-import { publier, reveiller } from "./github.js";
+import { publier, relayer, reveiller } from "./github.js";
 import { ACTIFS, ACTIFS_OKX, BITSTAMP, bougiesMinute, cloturesVeille, hip3, lireJson, relever } from "./sources.js";
 
 const DECALAGE_MS = 3000;            // le relevé d'une minute part 3 s après la minute pleine
@@ -203,9 +203,8 @@ export class Veilleur extends DurableObject {
     for (const e of etat.envois) {
       if (!this.enService && !e.essai) { this.souci(etat, `Non envoyé (essai), ${e.vers} : ${e.texte.slice(0, 80)}`); continue; }
       try {
-        if (e.vers === "fil") await reveiller(this.env, e.texte);
-        else await this.ntfy(e, Date.now() - e.depuis > 90000);
-        etat.partis = [...(etat.partis ?? []), `${texteMinute(Date.now() / 1000)} ${e.vers} : accepté`].slice(-10);
+        const par = e.vers === "fil" ? await reveiller(this.env, e.texte) : await this.prevenir(e, Date.now() - e.depuis > 90000);
+        etat.partis = [...(etat.partis ?? []), `${texteMinute(Date.now() / 1000)} ${e.vers} : ${par ?? "accepté"}`].slice(-10);
       } catch (err) {
         this.souci(etat, `Envoi impossible (${e.vers}) : ${err.message}`);
         if (Date.now() - e.depuis < 2 * 3600 * 1000) restants.push(e);
@@ -214,14 +213,26 @@ export class Veilleur extends DurableObject {
     etat.envois = restants;
   }
 
-  async ntfy({ texte, priorite, depuis }, enRetard) {
+  /** ntfy directement, sinon par GitHub : ntfy refuse souvent les adresses partagées de Cloudflare (429, le 23/12/2026). */
+  async prevenir(e, enRetard) {
+    const texte = enRetard ? `(alerte de ${new Date(e.depuis).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" })}) ${e.texte}` : e.texte;
+    try {
+      await this.ntfy(texte, e.priorite);
+      return "accepté par ntfy";
+    } catch (err) {
+      await relayer(this.env, `${this.dossier}/telephone.txt`, { texte, priorite: e.priorite });
+      return `confié à GitHub (${err.message})`;
+    }
+  }
+
+  async ntfy(texte, priorite) {
     const r = await fetch(`https://ntfy.sh/${this.env.NTFY_TOPIC}`, {
       method: "POST", signal: AbortSignal.timeout(15000),
-      body: enRetard ? `(alerte de ${new Date(depuis).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" })}) ${texte}` : texte,
+      body: texte,
       headers: { Authorization: `Bearer ${this.env.NTFY_TOKEN}`, Title: "Argent - Prix crypto", Priority: priorite },
     });
-    await r.body?.cancel();
-    if (!r.ok) throw new Error(`ntfy répond ${r.status}`);
+    const suite = await r.text();
+    if (!r.ok) throw new Error(`ntfy répond ${r.status} ${suite.match(/"code":(\d+)/)?.[1] ?? ""}`.trim());
   }
 
   // --- minutes manquantes --------------------------------------------------------------------------------------
