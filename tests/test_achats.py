@@ -96,8 +96,9 @@ class Tour(unittest.TestCase):
         self.t = 2_000_000
         self.journaux = [journal_cow(ts=1_990_000)]
         self.panne, self.vendable = False, True
+        self.bassins, self.lus = [{"quote": "USDC", "genre": "uv2", "par": 0, "pool": "0x1"}], []
         faux = {"heure": lambda ch, b: (900, self.t, 0), "bloc_a": lambda ch, t, connu=None: 100, "journaux": self.lire_journaux,
-                "bassins": lambda ch, j: [{"quote": "USDC", "genre": "uv2", "par": 0, "pool": "0x1"}],
+                "bassins": lambda ch, j: list(self.bassins),
                 "prix_monnaies": lambda ch, b, t: ({"USDC": 1.0}, {}), "cours": lambda m, t: 100.0, "lire": self.lire}
         for nom, f in faux.items():
             p = mock.patch.object(chaine, nom, f)
@@ -119,6 +120,7 @@ class Tour(unittest.TestCase):
         return self.journaux if ch == "Ethereum" and debut <= 500 <= fin else []
 
     def lire(self, ch, jeton, dec, liste, bloc, achat=None, vente=None, prix=None):
+        self.lus = [b["pool"] for b in liste]
         o = {"p": liste[0], "qd": 6, "mid": 2.0, "prof": 80_000.0, "rq": 80_000 * 10 ** 6}
         if achat:
             o["sort"] = achat["USDC"] * 10 ** 12 // 2                                        # 2 $ le jeton
@@ -141,6 +143,16 @@ class Tour(unittest.TestCase):
         self.assertEqual(s.releve(self.d), 0)                                                # rien n'est écrit deux fois
         self.assertEqual([len(self.fichier(n)) for n in ("annonces", "entrees", "sorties")], [1, 1, 1])
         self.assertAlmostEqual(self.fichier("sorties")[0]["pnl"]["1000"], .05)
+
+    def test_bassin_v4_garde_pour_la_revente(self):
+        v4 = {"quote": "USDC", "genre": "uv4", "par": 3000, "pool": "0x4", "cle": [JETON, USDC, 3000, 60, chaine.ZERO]}
+        self.bassins.append(v4)
+        s.releve(self.d)
+        self.assertEqual(self.fichier("entrees")[0]["v4"], [v4])
+        self.bassins.remove(v4)                                                              # DexScreener ne le montre plus
+        self.t = 1_990_000 + 60_000 + 61
+        s.releve(self.d)
+        self.assertEqual(self.lus, ["0x1", "0x4"])
 
     def test_une_panne_ne_perd_rien(self):
         self.panne = True

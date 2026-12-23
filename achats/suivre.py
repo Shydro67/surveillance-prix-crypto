@@ -171,6 +171,9 @@ def entree(p):
     P, C = chaine.prix_monnaies(ch, bloc, te)
     decimales = {q: d for q, (_, d) in chaine.MONNAIES[ch].items()} | {"ETH": 18}
     r = {"etat": "ok", "bloc": bloc, "mises": {}}
+    v4 = [b for b in liste if b["genre"] == "uv4"]                                # DexScreener peut les oublier avant la revente ; les autres se retrouvent
+    if v4:
+        r["v4"] = v4
     for mise in MISES:
         achat = {q: int(mise * (1 - C.get(q, 0)) / P[q] * 10 ** decimales[q]) for q in P}
         bons = [o for o in chaine.lire(ch, jeton, dec, liste, bloc, achat=achat, prix=P) if o["sort"] and o["mid"]]
@@ -228,6 +231,7 @@ def sortie(p, e):
     if e["etat"] != "ok":
         return {"etat": e["etat"]}
     liste = chaine.bassins(ch, jeton)
+    liste += [b for b in e.get("v4", []) if b["pool"] not in {x["pool"] for x in liste}]
     bloc = chaine.bloc_a(ch, ts2, (e["bloc"], p["ts"] + ATTENTE))
     P, C = chaine.prix_monnaies(ch, bloc, ts2)
     r = {"etat": "ok", "bloc": bloc, "pnl": {}, "brut": None}
