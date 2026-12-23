@@ -65,6 +65,7 @@ class Flux(unittest.TestCase):
         try:
             self.assertEqual(c.prix1m(), [{"g": "prix1m", "x": {"A": [10.0, 9.9, 10.2]}}])
             self.assertEqual(c.prix1m(True)[0]["v"], {"A": 2000000, "C": 5})
+            self.assertEqual(c.prix1m(place="xyz")[0]["g"], "prix1m_xyz")
         finally:
             c.lire = avant
 
