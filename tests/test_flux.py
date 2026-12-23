@@ -62,6 +62,37 @@ class Flux(unittest.TestCase):
         neufs, _ = c.tri_etales([attend, arret], noms, vus, 10070)
         self.assertEqual([n[7:] for n in neufs], [[[0.1135, -1]], []])
 
+    def test_part_tenue(self):
+        def l(n, statut, taille, fait, dollars, piece="HYPE", t=1):
+            return {"twapId": n, "status": {"status": statut}, "state": {"coin": piece, "sz": str(taille), "executedSz": str(fait), "executedNtl": str(dollars), "timestamp": t}}
+        h = [l(5, "activated", 100, 0, 0), l(4, "waitingForTrigger", 9, 0, 0), l(1, "finished", 10, 10, 200), l(1, "activated", 10, 0, 0),
+             l(2, "terminated", 40, 10, 200), l(3, "error", 30, 0, 0), l(6, "error", 30, 0, 0, "inconnu"),
+             l(7, "terminated", 90, 0, 0), l(7, "waitingForTrigger", 90, 0, 0)]                      # 7 : retiré avant d'être parti
+        self.assertEqual(c.part_tenue(h, {"HYPE": "20"}), [0.25, 4])          # (200 + 200) / (200 + 800 + 600) ; prix inconnu : ignoré
+        self.assertEqual(c.part_tenue(h[:2], {}), [None, 0])                  # pas encore de passé
+
+    def test_parole(self):
+        lus = []
+        def faux(url, corps=None, delai=12):
+            if corps["type"] == "allMids":
+                return {"HYPE": "20"}
+            lus.append(corps["user"])
+            if corps["user"] == "0xpanne":
+                raise OSError("coupé")
+            return [{"twapId": 1, "status": {"status": "finished"}, "state": {"coin": "HYPE", "sz": "10", "executedSz": "5", "executedNtl": "100", "timestamp": 1}}]
+        avant, c.lire = c.lire, faux
+        try:
+            c._parole.update(attente=[("a", "0x1"), ("b", "0x1"), ("c", "0xpanne")], lus={})
+            self.assertEqual(c.parole(attendre=0), [{"g": "parole", "x": [["a", 0.5, 1], ["b", 0.5, 1]]}])
+            self.assertEqual(lus, ["0x1", "0xpanne"])                         # un compte est lu une fois
+            self.assertEqual(c._parole["attente"], [("c", "0xpanne")])        # une panne est reprise à la minute suivante
+            c.lire = lambda *a, **k: 1 / 0
+            self.assertRaises(ZeroDivisionError, c.parole, 0)
+            self.assertEqual(c._parole["attente"], [("c", "0xpanne")])        # rien n'est perdu si les prix ne répondent pas
+        finally:
+            c.lire = avant
+            c._parole.update(attente=[], lus={})
+
     def test_prix_obtenus(self):
         d = [{"universe": [{"name": "A"}, {"name": "B"}, {"name": "C"}]},
              [{"midPx": "10", "impactPxs": ["9.9", "10.2"], "dayNtlVlm": "2e6"}, {"midPx": None, "impactPxs": None, "dayNtlVlm": "9e9"},
