@@ -13,6 +13,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | portefeuilles | 15 min | Hyperliquid : positions additionnées des 100 comptes les plus gagnants et des 100 plus perdants du mois |
 | avis | 5 min | StockTwits : messages récents classés haussiers ou baissiers par leurs auteurs (heure et avis seulement) |
 | etales | 1 min | Hyperliquid : ordres étalés (TWAP) qui viennent d'être lancés (`x`) et ceux vus arrêtés (`fin`) |
+| parole | 1 min | Hyperliquid : pour chaque ordre étalé neuf, part de ses anciennes annonces que le même compte a vraiment exécutée |
 | cow | 1 min | CoW Swap (Ethereum) : ordres étalés d'un seul jeton contre dollars, ETH ou BTC, qui viennent d'être annoncés (`x`) ou annulés (`fin`) |
 | prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure |
 | prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid |
@@ -22,6 +23,9 @@ etales : une ligne de `x` = [heure de l'annonce en ms, contrat, sens (1 achat, -
 1 si l'ordre ne peut que fermer une position, numéro]. Un ordre qui attend un prix pour partir a un huitième élément : [ce prix, 1 s'il
 part au-dessus, -1 au-dessous] ; il ne partira peut-être jamais. `t` dit quand le relevé l'a su. Jeton au comptant : « @107 » (son numéro) ;
 contrat d'une place tierce : « #110003 » (son numéro officiel).
+
+parole : une ligne de `x` = [numéro de l'ordre (celui de `etales`), part, nombre]. `part` = dollars exécutés / dollars annoncés par les ordres
+étalés que ce compte a déjà terminés, `nombre` = combien il y en a. null : pas de passé connu. Le compte lui-même n'est pas noté.
 
 cow : une ligne de `x` = [heure du bloc de l'annonce en ms, sigle du jeton, sens (1 achat, -1 vente), taille en dollars, durée prévue en
 minutes, numéro, rapport]. `rapport` compare le prix limite de l'ordre au prix du même sigle chez Binance ou Hyperliquid (1 : prix du
@@ -195,6 +199,7 @@ def options(actif):
 ETALES = "https://api.hypurrscan.io/twap/*"   # tous les ordres étalés lancés depuis 24 heures
 KRAKEN = "https://futures.kraken.com/derivatives/api/v3/"
 _etales = {"noms": [], "vus": {}}             # vus : numéro -> l'ordre était-il déjà arrêté ?
+_parole = {"attente": [], "lus": {}}          # ordres dont il reste à lire le passé du compte ; compte -> (heure de lecture, résultat)
 
 
 def tri_etales(ordres, noms, vus, maintenant):
@@ -222,7 +227,54 @@ def etales():
     if not _etales["noms"] or any(len(_etales["noms"]) <= o["action"]["twap"]["a"] < 10000 for o in ordres):
         _etales["noms"] = [u["name"] for u in lire(HL, {"type": "meta"})["universe"]]
     neufs, finis = tri_etales(ordres, _etales["noms"], _etales["vus"], time.time())
+    comptes = {o["hash"][2:14]: o["user"] for o in ordres}
+    _parole["attente"] += [(n[6], comptes[n[6]]) for n in neufs if n[4] >= 5 and len(n) == 7]
     return [{"g": "etales", "x": sorted(neufs), "fin": finis}] if neufs or finis else []
+
+
+def part_tenue(historique, prix):
+    """[part, nombre] : dollars exécutés / dollars annoncés par les ordres étalés terminés d'un compte. Un ordre dont rien n'a été exécuté
+    est compté au prix du moment ; s'il est inconnu, l'ordre est ignoré, comme un ordre retiré avant d'être parti. part None sans passé."""
+    finis, jamais_partis = {}, set()
+    for l in historique:
+        cle, statut = (l.get("twapId"), l["state"]["timestamp"]), l["status"]["status"]
+        if statut == "waitingForTrigger":     # attendait un prix ; s'il part, son départ a une autre heure
+            jamais_partis.add(cle)
+        elif statut != "activated":
+            finis[cle] = l["state"]
+    fait = annonce = 0.0
+    for s in [s for cle, s in finis.items() if cle not in jamais_partis]:
+        jetons, dollars = float(s["executedSz"]), float(s["executedNtl"])
+        p = dollars / jetons if jetons else float(prix.get(s["coin"]) or 0)
+        if p:
+            fait, annonce = fait + dollars, annonce + float(s["sz"]) * p
+    return [round(fait / annonce, 3) if annonce else None, len(set(finis) - jamais_partis)]
+
+
+def parole(attendre=12, au_plus=20):
+    """Le passé des comptes qui viennent d'annoncer un ordre de 5 minutes et plus. Un compte est relu toutes les 20 minutes au plus."""
+    time.sleep(attendre)                      # laisse à `etales` le temps de lire les annonces de cette minute
+    maintenant, x, reste, lectures = time.time(), [], [], 0
+    for compte in [c for c, (t, _) in _parole["lus"].items() if maintenant - t > 1200]:
+        del _parole["lus"][compte]
+    if not _parole["attente"]:
+        return []
+    prix = lire(HL, {"type": "allMids"})      # en panne : la file reste entière pour la minute suivante
+    file, _parole["attente"] = _parole["attente"], []
+    for numero, compte in file:
+        if compte not in _parole["lus"]:
+            if lectures >= au_plus:
+                reste.append((numero, compte))
+                continue
+            lectures += 1
+            try:
+                _parole["lus"][compte] = (maintenant, part_tenue(lire(HL, {"type": "twapHistory", "user": compte}, delai=25), prix))
+            except Exception:
+                reste.append((numero, compte))
+                continue
+        x.append([numero, *_parole["lus"][compte][1]])
+    _parole["attente"] = (reste + _parole["attente"])[-500:]
+    return [{"g": "parole", "x": x}] if x else []
 
 
 def prix1m(avec_volume=False, place=""):
@@ -420,7 +472,7 @@ def taches(minute):
     """(nom, fonction, arguments) à faire à cette minute."""
     l = [(f"carnet {p} {a}", carnet, (p, a)) for p in PLACES for a in ACTIFS]
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
-    l += [("etales", etales, ()), ("cow", cow, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz"))]
+    l += [("etales", etales, ()), ("parole", parole, ()), ("cow", cow, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz"))]
     if minute % 5 == 0:
         l += [("contrats", contrats, ())]
         l += [(f"avis {a}", avis, (a,)) for a in ACTIFS]
@@ -462,7 +514,7 @@ def main(duree, dossier):
     while time.time() < fin and not arret["demande"]:
         minute = int(time.time() // 60)
         for t in taches(minute % 60):
-            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "cow", "prix1m")) else lents).submit(executer, t))
+            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "parole", "cow", "prix1m")) else lents).submit(executer, t))
         while int(time.time() // 60) == minute and time.time() < fin and not arret["demande"]:
             time.sleep(0.5)
         finis = [f for f in en_cours if f.done()]
