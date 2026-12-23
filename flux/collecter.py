@@ -35,7 +35,7 @@ minutes, numéro, rapport]. `rapport` compare le prix limite de l'ordre au prix 
 
 petit : montants demandés à CoW Swap, frais de réseau déduits ; aucun ordre n'est envoyé. `quoi` = achat : `n` numéro (celui de `cow`), `jeton`
 adresse du jeton, `usd` taille de l'ordre annoncé, `annonce` et `fin` en secondes (revente à la fin prévue, au moins 65 minutes et au plus
-72 heures après l'annonce), `recu` quantité brute de jetons pour 1 000 $, `retour` dollars rendus par une revente immédiate, `eth` prix de
+72 heures après l'annonce), `recu` quantité brute de jetons pour 1 000 $, `prix` payé par jeton en dollars, `retour` dollars rendus par une revente immédiate, `eth` prix de
 l'ETH. vente : `rend` dollars rendus à la fin, `eth`. rate : `etape` (achat ou vente) jamais obtenue, et la dernière erreur.
 Tous ces achats, ouverts (`suivis`) et finis (`finis`), sont aussi dans un seul petit fichier : DOSSIER/petits.json.
 
@@ -467,7 +467,7 @@ def suivre(plan, ligne):
     _, sigle, sens, taille, minutes, n, _ = ligne
     if sens == 1 and taille >= 20000 and minutes >= 30 and time.time() - plan["ts"] < 3600 and n not in _petits["vus"]:
         _petits["vus"] = _petits["vus"][-199:] + [n]
-        _petits["suivis"][n] = {"jeton": "0x" + plan["achete"], "sigle": sigle, "usd": taille, "annonce": plan["ts"],
+        _petits["suivis"][n] = {"jeton": "0x" + plan["achete"], "sigle": sigle, "decimales": _cow["jetons"][plan["achete"]][1], "usd": taille, "annonce": plan["ts"],
                                 "fin": plan["ts"] + min(max(plan["fin"] - plan["ts"], 3900), 72 * 3600)}
 
 
@@ -481,7 +481,7 @@ def petits():
         try:
             if etape == "achat":
                 recu = echange(USDC, s["jeton"], MISE * 10 ** 6)
-                fait = {"recu": str(recu), "retour": round(echange(s["jeton"], USDC, recu) / 1e6, 2)}
+                fait = {"recu": str(recu), "prix": float(f"{MISE / recu * 10 ** s['decimales']:.6g}"), "retour": round(echange(s["jeton"], USDC, recu) / 1e6, 2)}
             else:
                 fait = {"rend": round(echange(s["jeton"], USDC, int(s["recu"])) / 1e6, 2)}
             eth = float(lire("https://data-api.binance.vision/api/v3/ticker/price?symbol=ETHUSDT")["price"])
