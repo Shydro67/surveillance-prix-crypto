@@ -210,6 +210,58 @@ class Flux(unittest.TestCase):
         finally:
             c.lire, c.time.time, c.time.sleep = avant
 
+    def test_petits_achats_derriere_un_gros(self):
+        plan = {"achete": "ab" * 20, "ts": 1_000_000, "fin": 1_000_000 + 7200}
+        ligne = [1_000_000_000, "ABC", 1, 60000, 120, "n1", None]
+        heure, cours, demandes = [1_000_060], {"achat": 5 * 10 ** 18, "vente": 990 * 10 ** 6}, []
+        def lire(url, corps=None, **k):
+            if "ticker" in url:
+                return {"price": "2000"}
+            demandes.append(corps)
+            v = cours["achat" if corps["sellToken"] == c.USDC else "vente"]
+            if v is None:
+                raise OSError("pas de liquidité")
+            return {"quote": {"buyAmount": str(v)}}
+        avant, c.lire, horloge, c.time.time = c.lire, lire, c.time.time, lambda: heure[0]
+        c._petits.update(suivis={}, vus=[])
+        try:
+            for l in (ligne, ligne, ligne[:2] + [-1] + ligne[3:5] + ["vente", None], ligne[:3] + [19000, 120, "petit", None], ligne[:4] + [20, "court", None]):
+                c.suivre(plan, l)
+            c.suivre({**plan, "ts": 1_000_060 - 3600}, ligne[:5] + ["ancien", None])
+            self.assertEqual(list(c._petits["suivis"]), ["n1"])                      # un seul achat, une seule fois
+            self.assertEqual(c.petits(), [])                                         # moins de cinq minutes après l'annonce
+            heure[0] = 1_000_300
+            attendu = {"g": "petit", "quoi": "achat", "n": "n1", "jeton": "0x" + "ab" * 20, "sigle": "ABC", "usd": 60000, "annonce": 1_000_000,
+                       "fin": 1_007_200, "recu": str(5 * 10 ** 18), "retour": 990.0, "eth": 2000.0}
+            self.assertEqual(c.petits(), [attendu])
+            self.assertEqual([(d["sellToken"], d["sellAmountBeforeFee"]) for d in demandes], [(c.USDC, "1000000000"), ("0x" + "ab" * 20, str(5 * 10 ** 18))])
+            with tempfile.TemporaryDirectory() as d:                                 # le tour suivant reprend la position
+                c.garder(d)
+                c._petits.update(suivis={}, vus=[])
+                c.reprendre(d)
+                with open(os.path.join(d, "petits.json"), "w") as f:
+                    f.write("{")
+                c.reprendre(d)                                                       # fichier coupé : rien n'est perdu ni arrêté
+            self.assertEqual(c.petits(), [])
+            c.suivre(plan, ligne)
+            self.assertEqual(len(c._petits["suivis"]), 1)                            # déjà vu : pas de deuxième achat
+            heure[0], cours["vente"] = 1_007_200, None
+            self.assertEqual(c.petits(), [])                                         # panne : nouvel essai plus tard
+            cours["vente"] = 1100 * 10 ** 6
+            self.assertEqual(c.petits(), [])
+            heure[0] += 240
+            self.assertEqual(c.petits(), [{"g": "petit", "quoi": "vente", "n": "n1", "rend": 1100.0, "eth": 2000.0}])
+            self.assertEqual(c._petits["suivis"], {})
+            cours["achat"] = None                                                    # jamais de cours : noté raté une heure après l'annonce
+            heure[0] = 1_000_300
+            c.suivre(plan, ligne[:5] + ["n2", None])
+            self.assertEqual(c.petits(), [])
+            heure[0] = 1_003_601
+            self.assertEqual([(l["quoi"], l["etape"]) for l in c.petits()], [("rate", "achat")])
+        finally:
+            c.lire, c.time.time = avant, horloge
+            c._petits.update(suivis={}, vus=[])
+
     def test_ecriture_en_plusieurs_fois(self):
         with tempfile.TemporaryDirectory() as d:
             c.ecrire(d, [{"t": 0, "g": "a"}])
