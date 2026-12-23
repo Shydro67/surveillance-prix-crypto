@@ -179,6 +179,37 @@ class Flux(unittest.TestCase):
         finally:
             c.lire, c.time.time = avant, heure
 
+    def test_prix_des_marches_de_5_et_15_minutes(self):
+        depart = calendar.timegm((2026, 12, 24, 10, 0, 0))
+        demandes, heure = [], [depart + 60 * 6 + 1.0]
+
+        def lire(url, corps=None, delai=12):
+            demandes.append(url)
+            if "gamma" in url:
+                return [{"slug": n, "markets": [{"outcomes": '["Down", "Up"]', "clobTokenIds": json.dumps(["bas " + n, "haut " + n])}]}
+                        for n in url.split("slug=")[1:] for n in [n.rstrip("&")] if "bnb" not in n]                      # un marché pas encore ouvert
+            return [{"asset_id": x["token_id"], "asks": [{"price": "0.6", "size": "100"}, {"price": "0.4" if "haut" in x["token_id"] else "0.5", "size": "50"}]}
+                    for x in corps]
+        avant = c.lire, c.time.time, c.time.sleep
+        c.lire, c.time.time, c.time.sleep = lire, lambda: heure[0], lambda s: heure.__setitem__(0, heure[0] + s)
+        try:
+            c._jetons.clear()
+            lignes = c.updown()
+            self.assertEqual([(l["g"], l["lu"] - depart) for l in lignes], [("updown", 370), ("updown", 380)])
+            x = lignes[0]["x"]
+            self.assertEqual((len(x), "BNB5" in x), (12, False))
+            self.assertEqual(x["BTC5"], [0.4, round(25 / (50 + 5 / 0.6), 4), None, 0.5, 0.5, None])                          # 100 $ : carnet trop court
+            self.assertEqual(sum("books" in u for u in demandes), 2)                                                        # 28 carnets en une demande
+            self.assertIn("btc-updown-5m-" + str(depart + 300), demandes[0])
+            self.assertIn("btc-updown-15m-" + str(depart), demandes[0])
+            demandes.clear()
+            heure[0] = depart + 660.0                                                                                       # tour suivant, déjà connu
+            c.updown()
+            self.assertNotIn("btc-updown-5m-" + str(depart + 600), "".join(u for u in demandes if "gamma" in u))
+            self.assertNotIn("btc-updown-5m-" + str(depart + 300), c._jetons)                                               # les marchés finis sont oubliés
+        finally:
+            c.lire, c.time.time, c.time.sleep = avant
+
     def test_ecriture_en_plusieurs_fois(self):
         with tempfile.TemporaryDirectory() as d:
             c.ecrire(d, [{"t": 0, "g": "a"}])
