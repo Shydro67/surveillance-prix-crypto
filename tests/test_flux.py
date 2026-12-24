@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "flux"))
 import collecter as c  # noqa: E402
@@ -30,6 +31,12 @@ class Flux(unittest.TestCase):
             self.assertEqual(c.liquidations("BTC"), [])
         finally:
             c.lire = avant
+
+    def test_dvol_laisse_l_heure_en_cours(self):
+        h = 1_798_099_200
+        d = {"result": [[(h + 3600 * k) * 1000, 60 + k] for k in range(-4, 2)]}
+        with mock.patch.object(c, "lire", lambda *a, **k: d), mock.patch.object(c.time, "time", lambda: h + 360):
+            self.assertEqual(c.dvol("BTC")[0]["x"], [[h - 7200, 58], [h - 3600, 59], [h, 60]])
 
     def test_options(self):
         t = calendar.timegm((2027, 3, 16, 8, 0, 0))

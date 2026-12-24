@@ -10,6 +10,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | contrats | 5 min | Hyperliquid : prix, financement, encours, prime des 40 contrats les plus échangés |
 | liquidations | 1 min | OKX : positions forcées de BTC, ETH, SOL, chacune une seule fois |
 | options | 15 min | Deribit : volatilité attendue selon le prix d'exercice et l'échéance, encours et volumes vente / achat |
+| dvol | 1 h | Deribit : indice de volatilité attendue de BTC et ETH, moyennes des trois dernières heures finies, [fin de l'heure en secondes, moyenne] |
 | portefeuilles | 15 min | Hyperliquid : positions additionnées des 100 comptes les plus gagnants et des 100 plus perdants du mois |
 | avis | 5 min | StockTwits : messages récents classés haussiers ou baissiers par leurs auteurs (heure et avis seulement) |
 | etales | 1 min | Hyperliquid : ordres étalés (TWAP) qui viennent d'être lancés (`x`) et ceux vus arrêtés (`fin`) |
@@ -201,6 +202,12 @@ def resume_options(liste, maintenant):
 def options(actif):
     d = lire(f"https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency={actif}&kind=option", delai=25)
     return [{"g": "options", "a": actif, "x": resume_options(d["result"], time.time())}]
+
+
+def dvol(actif):
+    """Deribit ne montre que 31 jours de moyennes horaires et a coupé l'historique complet le 24/12/2026. L'heure en cours, incomplète, est laissée."""
+    d = lire(f"https://www.deribit.com/api/v2/public/get_index_chart_data?index_name={actif.lower()}dvol_usdc&range=1m", delai=25)
+    return [{"g": "dvol", "a": actif, "x": [[t // 1000, round(v, 4)] for t, v in sorted(d["result"]) if t / 1000 <= time.time()][-3:]}]
 
 
 # --- ordres étalés et prix obtenus ---------------------------------------------------------------------------------
@@ -603,6 +610,8 @@ def taches(minute):
         l += [(f"avis {a}", avis, (a,)) for a in ACTIFS]
     if minute % 30 == 8:
         l += [("prix kraken", prix_kraken, ())]
+    if minute % 60 == 6:
+        l += [(f"dvol {a}", dvol, (a,)) for a in ("BTC", "ETH")]
     if minute % 15 == 2:
         l += [(f"options {a}", options, (a,)) for a in ("BTC", "ETH")] + [("portefeuilles", portefeuilles, ())]
     return l
