@@ -1,5 +1,5 @@
 {
- "derniere_minute": "2026-12-24 13:00",
+ "derniere_minute": "2026-12-24 13:02",
  "minutes_24h": 1440,
  "actions_24h": 1438,
  "base_octets": 4980736,
@@ -9,9 +9,8 @@
   "2026-12-23 07:06 telephone : confié à GitHub (ntfy répond 429 42908)"
  ],
  "en_service": false,
- "dernier_enregistrement": "2026-12-24 12:00 Prix 2026-12-24 12:00 (4 fichiers)",
+ "dernier_enregistrement": "2026-12-24 13:00 Prix 2026-12-24 13:00 (4 fichiers)",
  "soucis": [
-  "2026-12-24 12:12 OKX : www.okx.com répond 429",
   "2026-12-24 12:13 OKX : www.okx.com répond 429",
   "2026-12-24 12:15 OKX : www.okx.com répond 429",
   "2026-12-24 12:16 OKX : www.okx.com répond 429",
@@ -40,6 +39,7 @@
   "2026-12-24 12:54 OKX : www.okx.com répond 429",
   "2026-12-24 12:55 OKX : www.okx.com répond 429",
   "2026-12-24 12:58 OKX : www.okx.com répond 429",
-  "2026-12-24 13:00 OKX : www.okx.com répond 429"
+  "2026-12-24 13:00 OKX : www.okx.com répond 429",
+  "2026-12-24 13:01 OKX : www.okx.com répond 429"
  ]
 }
