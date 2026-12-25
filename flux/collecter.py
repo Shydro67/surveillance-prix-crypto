@@ -667,7 +667,7 @@ def main(duree, dossier):
     fin, tampon = time.time() + duree, []
     arret = {"demande": False}
     signal.signal(signal.SIGTERM, lambda *_: arret.update(demande=True))
-    lents, rapides = ThreadPoolExecutor(3), ThreadPoolExecutor(12)
+    lents, rapides = ThreadPoolExecutor(3), ThreadPoolExecutor(13)
     en_cours, ecrit = [], time.time()
     reprendre(dossier)
     while time.time() < fin and not arret["demande"]:
