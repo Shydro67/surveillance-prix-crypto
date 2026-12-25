@@ -19,6 +19,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | petit | à chaque gros achat | CoW Swap : ce que rendrait un achat de 1 000 $ fait 5 minutes après l'annonce d'un achat étalé d'au moins 20 000 $, puis revendu à la fin prévue |
 | prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure |
 | prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid |
+| prix500 | 1 min | Hyperliquid : contrats qui ont un ordre étalé en cours ou fini depuis moins d'une heure ; milieu du carnet et prix obtenu pour 500 $ à la vente et à l'achat |
 | updown | 2 par min | Polymarket : ce que coûte la hausse ou la baisse de 7 cryptos sur les marchés de 5 et 15 minutes en cours, à la seconde 10 et à la seconde 20 |
 | prix_kraken | 30 min | Kraken Futures : par contrat, milieu du carnet et prix obtenu pour 5 000 $ à la vente et à l'achat (null si le carnet est trop court) |
 
@@ -214,7 +215,7 @@ def dvol(actif):
 
 ETALES = "https://api.hypurrscan.io/twap/*"   # tous les ordres étalés lancés depuis 24 heures
 KRAKEN = "https://futures.kraken.com/derivatives/api/v3/"
-_etales = {"noms": [], "vus": {}}             # vus : numéro -> l'ordre était-il déjà arrêté ?
+_etales = {"noms": [], "vus": {}, "suivis": []}  # vus : numéro -> l'ordre était-il déjà arrêté ? suivis : contrats dont `prix500` lit le carnet
 _parole = {"attente": [], "lus": {}}          # ordres dont il reste à lire le passé du compte ; compte -> (heure de lecture, résultat)
 
 
@@ -238,11 +239,18 @@ def tri_etales(ordres, noms, vus, maintenant):
     return neufs, finis
 
 
+def contrats_suivis(ordres, noms, maintenant):
+    """Contrats qui ont un ordre étalé d'au moins 5 minutes en cours, ou dont la fin prévue date de moins d'une heure."""
+    return sorted({noms[w["a"]] for o in ordres for w in [o["action"]["twap"]]
+                   if w["a"] < len(noms) and w["m"] >= 5 and not o.get("ended") and maintenant < o["time"] / 1000 + 60 * (w["m"] + 60)})
+
+
 def etales():
     ordres = lire(ETALES, delai=25)
     if not _etales["noms"] or any(len(_etales["noms"]) <= o["action"]["twap"]["a"] < 10000 for o in ordres):
         _etales["noms"] = [u["name"] for u in lire(HL, {"type": "meta"})["universe"]]
     neufs, finis = tri_etales(ordres, _etales["noms"], _etales["vus"], time.time())
+    _etales["suivis"] = contrats_suivis(ordres, _etales["noms"], time.time())
     comptes = {o["hash"][2:14]: o["user"] for o in ordres}
     _parole["attente"] += [(n[6], comptes[n[6]]) for n in neufs if n[4] >= 5 and len(n) == 7]
     return [{"g": "etales", "x": sorted(neufs), "fin": finis}] if neufs or finis else []
@@ -312,6 +320,21 @@ def prix_obtenu(cote, dollars):
         if reste <= 0:
             return float(f"{dollars / jetons:.6g}")
     return None
+
+
+def prix500():
+    """Les archives publiques de carnets ne paraissent qu'à dates irrégulières : ces prix ne se retrouvent pas après coup."""
+    x = {}
+    for coin in _etales["suivis"]:
+        try:
+            achats, ventes = ([(float(n["px"]), float(n["sz"])) for n in cote] for cote in lire(HL, {"type": "l2Book", "coin": coin}, delai=5)["levels"])
+        except Exception:
+            continue                          # un carnet manqué ne fait pas perdre les autres
+        if achats and ventes:
+            x[coin] = [float(f"{(achats[0][0] + ventes[0][0]) / 2:.6g}"), prix_obtenu(achats, 500), prix_obtenu(ventes, 500)]
+    if _etales["suivis"] and not x:
+        raise ValueError("aucun carnet lu")
+    return [{"g": "prix500", "x": x}] if x else []
 
 
 UPDOWN = ("BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "HYPE")
@@ -601,7 +624,8 @@ def avis(actif):
 
 def taches(minute):
     """(nom, fonction, arguments) à faire à cette minute."""
-    l = [(f"carnet {p} {a}", carnet, (p, a)) for p in PLACES for a in ACTIFS]
+    l = [("prix500", prix500, ())]             # en premier : le prix du début de la minute
+    l += [(f"carnet {p} {a}", carnet, (p, a)) for p in PLACES for a in ACTIFS]
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
     l += [("etales", etales, ()), ("parole", parole, ()), ("cow", cow, ()), ("petits", petits, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz")),
           ("updown", updown, ())]
@@ -643,13 +667,13 @@ def main(duree, dossier):
     fin, tampon = time.time() + duree, []
     arret = {"demande": False}
     signal.signal(signal.SIGTERM, lambda *_: arret.update(demande=True))
-    lents, rapides = ThreadPoolExecutor(3), ThreadPoolExecutor(12)
+    lents, rapides = ThreadPoolExecutor(3), ThreadPoolExecutor(13)
     en_cours, ecrit = [], time.time()
     reprendre(dossier)
     while time.time() < fin and not arret["demande"]:
         minute = int(time.time() // 60)
         for t in taches(minute % 60):
-            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "parole", "cow", "petits", "prix1m", "updown")) else lents).submit(executer, t))
+            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "parole", "cow", "petits", "prix1m", "prix500", "updown")) else lents).submit(executer, t))
         while int(time.time() // 60) == minute and time.time() < fin and not arret["demande"]:
             time.sleep(0.5)
         finis = [f for f in en_cours if f.done()]
