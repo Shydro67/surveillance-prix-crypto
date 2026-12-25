@@ -186,6 +186,28 @@ class Flux(unittest.TestCase):
         finally:
             c.lire, c.time.time = avant, heure
 
+    def test_prix_pour_500_dollars(self):
+        def o(contrat, minutes, depuis, **autre):
+            return dict({"time": (10000 - depuis) * 1000, "action": {"twap": {"a": contrat, "m": minutes}}}, **autre)
+        noms = ["BTC", "ETH", "SOL", "XRP", "HYPE"]
+        ordres = [o(4, 30, 60), o(0, 10, 4100), o(1, 10, 4300), o(2, 4, 60), o(3, 60, 60, ended="error"), o(10107, 30, 60)]
+        self.assertEqual(c.contrats_suivis(ordres, noms, 10000), ["BTC", "HYPE"])   # fini depuis plus d'une heure, trop court, arrêté, au comptant : non
+
+        def reponse(url, corps, delai):
+            if corps["coin"] == "SOL":
+                raise OSError("coupé")
+            return {"levels": [[{"px": "100", "sz": "4"}, {"px": "99", "sz": "9"}], [{"px": "102", "sz": "1"}]]}
+        with mock.patch.object(c, "lire", reponse):
+            with mock.patch.dict(c._etales, suivis=["BTC", "SOL"]):
+                [r] = c.prix500()
+            self.assertEqual((r["g"], list(r["x"])), ("prix500", ["BTC"]))
+            milieu, vente, achat = r["x"]["BTC"]
+            self.assertEqual((milieu, vente, achat), (101, float(f"{500 / (4 + 100 / 99):.6g}"), None))
+            with mock.patch.dict(c._etales, suivis=["SOL"]), self.assertRaises(ValueError):
+                c.prix500()
+            with mock.patch.dict(c._etales, suivis=[]):
+                self.assertEqual(c.prix500(), [])
+
     def test_prix_des_marches_de_5_et_15_minutes(self):
         depart = calendar.timegm((2026, 12, 24, 10, 0, 0))
         demandes, heure = [], [depart + 60 * 6 + 1.0]
