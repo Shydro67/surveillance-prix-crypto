@@ -3,6 +3,8 @@
 // l'erreur 526) ; Bitstamp répond en direct, en dollars, pour huit actifs sur dix. Les relevés propres à Kraken (fortes
 // baisses et carnets, ../../collectes.py) restent donc sur GitHub.
 
+import { ECART_CONFIRMATION, STABLES } from "./alertes.js";
+
 export const ACTIFS = ["BTC", "ETH", "SOL", "BNB", "XRP", "HYPE", "JUP", "JLP", "USDC", "USDT"];
 /** Actifs lus sur Bitstamp, en dollars. Le JUP vient de Jupiter : presque rien ne s'échange sur Bitstamp (4 % d'écart le 23/12/2026). */
 export const BITSTAMP = ["BTC", "ETH", "SOL", "BNB", "XRP", "HYPE", "USDC", "USDT"];
@@ -61,9 +63,23 @@ async function releverHyperliquid() {
   return out;
 }
 
-/** Une minute de prix : { prix, okx, controle, secours, soucis }. `controle` est la deuxième source disponible (OKX,
- *  sinon Hyperliquid) ; `dernierJlp` sert à écarter un prix Jupiter aberrant. */
-export async function relever(dernierJlp) {
+/** Prix du milieu des trois sources, pour les actifs où les deux premières diffèrent de plus de 1 % : une plateforme figée
+ *  en plein krach ne doit pas bloquer l'alerte (même règle que departager() de surveiller.py). */
+export function departager(prix, okx, hyper, secours) {
+  const out = {};
+  for (const [a, v] of Object.entries(prix)) {
+    if (STABLES.includes(a) || secours.includes(a) || !okx[a] || !hyper[a]) continue;
+    if (Math.abs(v / okx[a] - 1) * 100 > ECART_CONFIRMATION) out[a] = [v, okx[a], hyper[a]].sort((x, y) => x - y)[1];
+  }
+  return out;
+}
+
+const JLP_SANS_AVIS_MAX = 5;   // comme surveiller.py : au cinquième relevé sans avis de CoinGecko, le prix de Jupiter est cru
+
+/** Une minute de prix : { prix, okx, controle, secours, soucis, departages, sansAvis }. `controle` est la deuxième source
+ *  disponible (OKX, sinon Hyperliquid) ; `dernierJlp` sert à écarter un prix Jupiter aberrant, `sansAvis` compte les relevés
+ *  de suite où CoinGecko n'a pas pu le juger. */
+export async function relever(dernierJlp, sansAvis = 0) {
   const soucis = [];
   const essai = (nom, promesse) => promesse.catch((e) => { soucis.push(`${nom} : ${e.message}`); return null; });
   const [bitstamp, okxBrut, hyper, jup] = await Promise.all([
@@ -84,11 +100,18 @@ export async function relever(dernierJlp) {
     const cg = await essai("CoinGecko", lireJson(
       `https://api.coingecko.com/api/v3/simple/price?ids=${ids.map((a) => COINGECKO[a]).join(",")}&vs_currencies=usd`));
     const usd = (a) => Number(cg?.[COINGECKO[a]]?.usd) || null;
-    if (douteux && !(usd("JLP") && Math.abs(jlp / usd("JLP") - 1) <= 0.02)) { jlp = null; soucis.push("JLP Jupiter écarté"); }
+    if (douteux) {
+      sansAvis = usd("JLP") ? 0 : sansAvis + 1;
+      const contredit = usd("JLP") && Math.abs(jlp / usd("JLP") - 1) > 0.02;
+      if (contredit || (sansAvis && sansAvis < JLP_SANS_AVIS_MAX)) { jlp = null; soucis.push("JLP Jupiter écarté"); }
+    }
     for (const a of manquants) if (usd(a)) prix[a] = usd(a);
   }
-  if (jlp) prix.JLP = jlp;
-  return { prix, okx, controle: okxBrut ? ["OKX", okx] : ["Hyperliquid", hyper ?? {}], secours, soucis };
+  if (jlp) { prix.JLP = jlp; sansAvis = 0; }
+  return {
+    prix, okx, controle: okxBrut ? ["OKX", okx] : ["Hyperliquid", hyper ?? {}], secours, soucis,
+    departages: departager(prix, okx, hyper ?? {}, secours), sansAvis,
+  };
 }
 
 const bougies = async (a, pas, depuis, nombre) =>

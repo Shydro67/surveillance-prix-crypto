@@ -9,6 +9,10 @@ Script sans IA qui tourne sur GitHub Actions, même ordinateur éteint. Données
 2. Cherche les mouvements anormaux (`alertes.py`) et prévient par une notification, au plus une par minute.
 3. Note les carnets d'ordres de 24 marchés Hyperliquid et les très fortes baisses sur Kraken (`collectes.py`).
 
+Quand Kraken et OKX se contredisent de plus de 1 %, Binance départage : une plateforme figée en plein krach ne bloque pas l'alerte.
+Une notification que ntfy refuse est retentée à chaque minute, puis au tour suivant. Une source muette depuis une heure, ou une
+erreur qui se répète, réveille le fil qui surveille ce dépôt (`tests/test_pannes.py` : vingt pannes provoquées, depuis le 26/12/2026).
+
 Chaque heure : comble les trous (`rattrapage.py`), note le prix de l'heure et enregistre tout dans le dépôt. Au démarrage
 d'un tour, les trous des 29 derniers jours sont comblés aussi : une panne de plusieurs jours ne laisse pas de minute vide.
 
@@ -35,6 +39,7 @@ cas semblables depuis 2022.
 | `okx/AAAA-MM-JJ.csv` | Prix OKX à la minute, deuxième source (depuis le 20/12/2026) |
 | `hip3/AAAA-MM-JJ.csv` | Meilleur achat et vente de 24 marchés Hyperliquid ; `.csv.gz` après 30 jours |
 | `chutes/`, `carnets/` | Paires Kraken en forte baisse : écart, volume, profondeur du carnet |
+| `cotations_kraken.csv` | Chaque crypto ou paire qui apparaît chez Kraken, disparaît ou change d'état, à la minute (depuis le 26/12/2026) |
 | `rattrapages.csv` | Journal des minutes et heures comblées |
 | `etat_relais.json`, `etat_collectes.json` | Mémoire passée au tour suivant |
 

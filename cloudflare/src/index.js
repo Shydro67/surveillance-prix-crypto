@@ -94,7 +94,8 @@ export class Veilleur extends DurableObject {
       etat.essai_telephone = essai;
       etat.envois.push({ vers: "telephone", texte: essai, priorite: "high", depuis: Date.now(), essai: true });
     }
-    const { prix, okx, controle: [nom, controle], secours, soucis } = await relever(etat.jlp);
+    const { prix, okx, controle: [nom, controle], secours, soucis, departages, sansAvis } = await relever(etat.jlp, etat.jlp_sans_avis);
+    etat.jlp_sans_avis = sansAvis;
     for (const s of soucis) this.souci(etat, s);
     if (prix.JLP) etat.jlp = prix.JLP;
     const actifs = Object.keys(prix);
@@ -107,7 +108,7 @@ export class Veilleur extends DurableObject {
     await this.candidatB(t, prix, etat);
 
     // Mouvements anormaux : une seule notification et un seul réveil par minute
-    const vigie = new Vigie(etat.vigie, contexte), nouvelles = vigie.examiner(t, prix, controle, secours, nom, "Bitstamp");
+    const vigie = new Vigie(etat.vigie, contexte), nouvelles = vigie.examiner(t, prix, controle, secours, nom, "Bitstamp", departages);
     etat.vigie = vigie.etat();
     const [texte, priorite] = message(nouvelles);
     if (texte) this.telephone(etat, texte, priorite);

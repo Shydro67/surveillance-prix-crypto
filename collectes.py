@@ -7,6 +7,8 @@
    -> donnees/chutes/AAAA-MM-JJ.csv
 3. Carnet d'ordres Kraken des paires en très forte baisse (profondeur en dollars)
    -> donnees/carnets/AAAA-MM-JJ.csv
+4. Nouvelles cotations chez Kraken : chaque crypto ou paire qui apparaît, disparaît ou change d'état (dépôts, négociation)
+   -> donnees/cotations_kraken.csv, une ligne par changement
 
 Données publiques de marché uniquement. Une panne d'une collecte n'arrête jamais le relevé des prix.
 """
@@ -24,6 +26,8 @@ D_HIP3 = os.path.join(ICI, "donnees", "hip3")
 D_CHUTES = os.path.join(ICI, "donnees", "chutes")
 D_CARNETS = os.path.join(ICI, "donnees", "carnets")
 F_ETAT = os.path.join(ICI, "donnees", "etat_collectes.json")
+F_COTATIONS = os.path.join(ICI, "donnees", "cotations_kraken.csv")
+F_COTEES = os.path.join(ICI, "donnees", "etat_cotations.json")
 
 TITRES = ["NVDA", "SNDK", "EWY", "AMD", "MU", "NBIS", "DRAM", "SOXL", "SKHX", "GOOGL"]
 HIP3 = ([f"io:{t}" for t in TITRES] + ["para:IREN", "para:UNITREE"]
@@ -54,16 +58,18 @@ ENTETE_CHUTES = ["horodatage_utc", "paire", "dernier", "achat", "taille_achat", 
 ENTETE_CARNETS = ["horodatage_utc", "paire", "dernier", "niveau", "meilleur_achat", "meilleure_vente",
                   "achats_usd_au_dessus_du_niveau", "achats_usd_niveau_a_moins_1pct", "ventes_usd_a_plus_1pct",
                   "niveaux_lus", "carnet_complet"]
+ENTETE_COTATIONS = ["horodatage_utc", "genre", "nom", "avant", "apres"]
 
 
 def _json(url, corps=None, timeout=10):
-    en_tetes = {"User-Agent": "lecteur/1.0"}
+    en_tetes = {"User-Agent": "lecteur/1.0", "Accept-Encoding": "gzip"}
     if corps is not None:
         en_tetes["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=json.dumps(corps).encode() if corps is not None else None,
                                  headers=en_tetes)
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode())
+        brut = r.read()
+        return json.loads((gzip.decompress(brut) if r.headers.get("Content-Encoding") == "gzip" else brut).decode())
 
 
 def _ecrire(dossier, jour, entete, lignes):
@@ -182,6 +188,33 @@ def chutes(horodatage):
     return len(lignes), len(carnets)
 
 
+def cotations():
+    """Compare la liste des cryptos et des paires de Kraken à la dernière connue. Renvoie le nombre de changements notés."""
+    lu = {genre: {v.get("wsname") or k: v.get("status", "") for k, v in _json("https://api.kraken.com/0/public/" + page)["result"].items()}
+          for genre, page in (("crypto", "Assets"), ("paire", "AssetPairs"))}
+    quand = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with open(F_COTEES) as f:
+            connu = json.load(f)
+    except (FileNotFoundError, ValueError):
+        connu = None                                   # premier passage : on part de la liste du jour
+    lignes = []
+    for genre, etats in lu.items() if connu else ():
+        avant = connu[genre]
+        if len(etats) < 0.8 * len(avant):              # réponse incomplète : rien n'est comparé
+            return 0
+        lignes += [[quand, genre, n, avant.get(n, "absente"), etats.get(n, "absente")]
+                   for n in sorted(avant.keys() | etats.keys()) if avant.get(n) != etats.get(n)]
+    if lignes:
+        neuf = not os.path.exists(F_COTATIONS)
+        with open(F_COTATIONS, "a", newline="") as f:
+            csv.writer(f).writerows([ENTETE_COTATIONS] * neuf + lignes)
+    if lignes or not connu:
+        with open(F_COTEES, "w") as f:
+            json.dump(lu, f, sort_keys=True)
+    return len(lignes)
+
+
 def compresser(jours=GARDE_CSV_J):
     """Compresse les vieux fichiers de carnets Hyperliquid (AAAA-MM-JJ.csv -> .csv.gz) ; rien n'est perdu."""
     if not os.path.isdir(D_HIP3):
@@ -223,6 +256,12 @@ def tout(horodatage=None):
             morceaux.append(f"baisses={n} carnets={c}")
     except Exception as e:
         print("Collecte des baisses en échec :", e, flush=True)
+    try:
+        n = cotations()
+        if n:
+            morceaux.append(f"cotations={n}")
+    except Exception as e:
+        print("Collecte des cotations en échec :", e, flush=True)
     return " ".join(morceaux)
 
 
