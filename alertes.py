@@ -253,7 +253,7 @@ def message(alertes):
     tel = [a for a in alertes if a.telephone]
     if not tel:
         return None, None
-    tel.sort(key=lambda a: (not a.urgence, a.genre != "chute_48h"))
+    tel.sort(key=lambda a: (not a.urgence, a.genre not in ("krach", "chute_48h")))
     if len(tel) > 1:      # plusieurs actifs : le contexte statistique n'est gardé que pour le premier
         lignes = [tel[0].texte] + [a.texte.split(" Depuis 2022")[0] for a in tel[1:]]
     else:

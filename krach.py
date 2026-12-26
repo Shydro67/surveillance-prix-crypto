@@ -1,0 +1,93 @@
+"""Effondrement de tout le marché d'un coup (26/12/2026) : la moitié des cryptos perd 8 % en un quart d'heure, trois à cinq fois par an.
+
+Les alertes de `alertes.py` regardent sept cryptos une par une, et surtout BTC et BNB. Un effondrement des autres cryptos peut leur échapper : le 09/12/2024
+la moitié du marché a perdu 10 % en quelques minutes quand le BTC n'en perdait que 1.
+
+Chaque minute, pour chaque crypto de Hyperliquid échangée pour plus de 300 000 $ en 24 heures : écart entre son prix et la médiane de ses prix des
+15 minutes d'avant (8 au moins). La médiane de ces écarts, avec 20 cryptos au moins, est la baisse commune.
+
+| baisse commune | téléphone |
+| --- | --- |
+| 8 % | sonne, même la nuit, une fois par 48 heures, avec les dix cryptos les plus tombées parmi celles échangées pour plus de 2 millions |
+| 6 % | message sans son, une fois par 48 heures |
+
+Garde-fou : une des cryptos lues ailleurs (Kraken, OKX) doit avoir perdu 2 % de la même façon, sinon c'est Hyperliquid qui se trompe et seul le fil est
+prévenu. Dans les 36 effondrements de 2020 à 2026, la plus tombée de BTC, ETH, SOL, XRP et BNB perdait au moins 3,6 %. Personne ne répond ailleurs : l'alerte
+part quand même.
+Une panne d'ici n'arrête ni le relevé ni les autres alertes. Données publiques de marché uniquement.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from statistics import median
+
+import alertes
+import collectes
+
+NIVEAUX = ((8, True), (6, False))      # % de baisse commune, et si le téléphone sonne
+MEDIANE_MIN, PRESENTS_MIN = 15, 8      # minutes de la médiane, et nombre de relevés qu'il faut au moins
+VOLUME_COMMUN, VOLUME_LISTE = 300_000, 2_000_000        # dollars échangés en 24 heures
+CRYPTOS_MIN = 20
+AILLEURS = 2                           # % perdus par une des cryptos lues sur les autres places
+PAUSE_S = 48 * 3600
+SEUL = 0                               # à la place d'un niveau : baisse que les autres places ne montrent pas
+FIL = ThreadPoolExecutor(1)
+
+
+def relever():
+    """{crypto: (prix du milieu, dollars échangés en 24 heures)} : tous les contrats de Hyperliquid en une question."""
+    contrats, etats = collectes._json("https://api.hyperliquid.xyz/info", {"type": "metaAndAssetCtxs"}, timeout=8)
+    return {u["name"]: (float(e.get("midPx") or e["markPx"]), float(e["dayNtlVlm"]))
+            for u, e in zip(contrats["universe"], etats) if (e.get("midPx") or e.get("markPx")) and not u.get("isDelisted")}
+
+
+def demander():
+    """Lance la lecture sans l'attendre : elle se fait pendant celle des autres prix, et ne retarde donc aucune alerte."""
+    return FIL.submit(relever)
+
+
+class Marche:
+    """Les prix des 15 dernières minutes et la baisse commune. `releves` : [(instant, {crypto: prix}, {crypto lue ailleurs: prix})]."""
+
+    def __init__(self, etat=None):
+        e = etat or {}
+        self.releves = [tuple(r) for r in e.get("releves", [])]
+        self.sonne = {int(n): t for n, t in e.get("sonne", {}).items()}       # niveau -> instant du dernier message
+        self.commun = None
+
+    def etat(self, avec_prix=False):
+        """Pour le tour suivant. Les prix (une trentaine de kilo-octets) ne sont écrits qu'à la fin d'un tour, pour que le suivant ne soit pas aveugle huit
+        minutes."""
+        return {"sonne": self.sonne, "releves": self.releves if avec_prix else []}
+
+    def _ecarts(self, prix, rang):
+        """{crypto: écart entre son prix et la médiane de ses prix d'avant}. `rang` : 1 chez Hyperliquid, 2 ailleurs."""
+        r = {}
+        for c, p in prix.items():
+            avant = [x[rang][c] for x in self.releves if c in x[rang]]
+            if p and len(avant) >= PRESENTS_MIN:
+                r[c] = p / median(avant) - 1
+        return r
+
+    def examiner(self, t, lus, ailleurs):
+        """`lus` : ce que rend `relever` ; `ailleurs` : {actif: prix} de Kraken ou OKX. Rend [] ou [une alerte] de alertes.py."""
+        self.releves = [x for x in self.releves if t - 60 * MEDIANE_MIN <= x[0] < t]
+        prix = {c: p for c, (p, v) in lus.items() if v > VOLUME_COMMUN}
+        autres = {a: p for a, p in ailleurs.items() if a in alertes.SEUIL_1H}
+        ecarts, chutes = self._ecarts(prix, 1), self._ecarts(autres, 2)
+        self.releves.append((t, prix, autres))
+        self.commun = 100 * median(ecarts.values()) if len(ecarts) >= CRYPTOS_MIN else None
+        niveau, sonore = next(((n, s) for n, s in NIVEAUX if self.commun is not None and self.commun <= -n), (0, False))
+        confirme = not chutes or 100 * min(chutes.values()) <= -AILLEURS
+        cle = niveau if confirme else SEUL                 # une erreur de Hyperliquid ne doit pas faire taire, plus tard, un vrai effondrement
+        if not niveau or any(t - quand < PAUSE_S for n, quand in self.sonne.items() if (n >= niveau if confirme else n == SEUL)):
+            return []
+        self.sonne[cle] = t
+        pires = sorted((c for c in ecarts if lus[c][1] > VOLUME_LISTE), key=ecarts.get)[:10]
+        a = alertes.Alerte(
+            "krach" if confirme else "ecart_sources", "marché", ailleurs.get("BTC") or 0,
+            f"Tout le marché tombe : {alertes.fr(self.commun, signe=True)} % en 15 minutes (la moitié des {len(ecarts)} cryptos suivies a perdu au moins cela). "
+            f"Les plus tombées : {', '.join(f'{c} {alertes.fr(100 * ecarts[c], 0, True)} %' for c in pires)}. Rien à faire : ce signal sert à une règle suivie "
+            "sans argent." if confirme else
+            f"Hyperliquid montre une baisse de tout le marché de {alertes.fr(-self.commun)} % en 15 minutes, que Kraken et OKX ne montrent pas.",
+            "baisse", telephone=confirme, urgence=confirme and sonore, niveau=niveau)
+        a.sonore = a.urgence
+        return [a]

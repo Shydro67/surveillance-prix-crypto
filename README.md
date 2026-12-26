@@ -6,7 +6,7 @@ Script sans IA qui tourne sur GitHub Actions, même ordinateur éteint. Données
 
 1. Relève BTC, ETH, SOL, BNB, XRP, HYPE, JUP, JLP, USDC, USDT (Kraken et Jupiter ; OKX en deuxième source et en secours,
    CoinGecko en dernier recours). Le relevé part 3 secondes après la minute pleine et porte l'heure de cette minute.
-2. Cherche les mouvements anormaux (`alertes.py`) et prévient par une notification, au plus une par minute.
+2. Cherche les mouvements anormaux (`alertes.py`) et l'effondrement de tout le marché d'un coup (`krach.py`), et prévient par une notification, au plus une par minute.
 3. Note les carnets d'ordres de 24 marchés Hyperliquid et les très fortes baisses sur Kraken (`collectes.py`).
 
 Quand Kraken et OKX se contredisent de plus de 1 %, Binance départage : une plateforme figée en plein krach ne bloque pas l'alerte.
@@ -22,10 +22,11 @@ d'un tour, les trous des 29 derniers jours sont comblés aussi : une panne de pl
 | --- | --- |
 | Mouvement rapide (15 min ou 1 h, seuils propres à chaque actif) | oui |
 | Chute lente : trois niveaux sous le plus haut des 48 dernières heures | oui |
+| Tout le marché d'un coup : la moitié des cryptos de Hyperliquid perd 8 % en 15 minutes (`krach.py`) | oui, sans son à 6 % |
 | USDC ou USDT à plus de 0,5 % du dollar | oui |
 | Hausse lente, désaccord entre Kraken et OKX | non, seulement noté |
 
-Une notification sonne pour une baisse de BTC ou BNB en journée, pour un niveau grave de chute à toute heure ou pour un
+Une notification sonne pour une baisse de BTC ou BNB en journée, pour un niveau grave de chute ou un effondrement général à toute heure, ou pour un
 décrochage de l'USDC ou de l'USDT, au plus une fois par vague de 2 heures. Les autres arrivent sans son. Les seuils viennent
 d'un rejeu minute par minute de 2022 à 2026 : 2 sonneries un mois ordinaire. `contexte_alertes.json` contient ce qui a suivi les
 cas semblables depuis 2022.

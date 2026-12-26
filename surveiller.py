@@ -43,6 +43,7 @@ from datetime import datetime, timedelta, timezone
 
 import alertes
 import collectes
+import krach
 import rattrapage
 from alertes import fmt
 
@@ -349,7 +350,7 @@ def reveiller(texte):
         print("Réveil en échec :", e, flush=True)
 
 
-def sauver_relais(etat, arme, vigie):
+def sauver_relais(etat, arme, vigie, fin=False):
     """Mémoire transmise au tour suivant, pour ne pas repartir à zéro toutes les 5 h 40.
     Les prix récents n'y sont pas : ils sont relus dans l'archive à la minute.
     Un palier dont le message attend encore est réarmé (il repartira au tour suivant) : son texte est privé."""
@@ -359,6 +360,7 @@ def sauver_relais(etat, arme, vigie):
             json.dump({"t": time.time(), "arme": {k: v or k in en_attente for k, v in arme.items()},
                        "a_renvoyer": [m for m in A_RENVOYER if not m["palier"]], "muettes": etat.get("muettes", {}),
                        "vu": etat.get("vu", {}), "vigie": vigie.etat(),
+                       "krach": etat["krach"].etat(avec_prix=fin) if "krach" in etat else {},
                        "jour": etat["jour"], "clotures": etat["clotures"],
                        "signale_b": sorted(etat["signale_b"]), "heure": etat["heure"]}, f)
     except Exception as e:
@@ -393,6 +395,7 @@ def reprendre_relais(etat, arme):
         etat.update(vu=r.get("vu", {}), jour=r.get("jour"), clotures=r.get("clotures", {}), heure=r.get("heure"),
                     signale_b=set(r.get("signale_b", [])), muettes=r.get("muettes", {}))
         A_RENVOYER[:] = r.get("a_renvoyer", [])
+    etat["krach"] = krach.Marche(r.get("krach") if recent else None)
     vigie = alertes.Vigie(r.get("vigie") if recent else None, lire_json(F_CONTEXTE))
     limite, n = time.time() - 50 * 3600, 0
     for jours in (3, 2, 1, 0):
@@ -516,7 +519,7 @@ def main():
     if ARRET.is_set():
         print("Arrêt demandé : enregistrement avant de quitter.", flush=True)
     renvoyer()
-    sauver_relais(etat, arme, vigie)
+    sauver_relais(etat, arme, vigie, fin=True)
     pousser("Mémoire pour le tour suivant")
     return 0
 
@@ -545,8 +548,18 @@ def compter_muettes(etat):
                       "continue avec les autres sources (voir le journal).")
 
 
+def effondrement(marche, t, prix, etat):
+    """Tout le marché tombe-t-il d'un coup (krach.py) ? `marche` : lecture lancée en même temps que celle des prix. Jamais bloquant."""
+    try:
+        return etat.setdefault("krach", krach.Marche()).examiner(t, marche.result(timeout=3), prix)
+    except Exception as e:
+        print("Marché entier en échec :", type(e).__name__, e, flush=True)
+        return []
+
+
 def tour(t, paliers, arme, vigie, etat):
     """Relevé et contrôles d'une minute ; `t` est la minute pleine, qui date tout ce qui est écrit."""
+    marche = krach.demander()
     prix = relever()
     quand = datetime.fromtimestamp(t, timezone.utc)
     horodatage, jour = quand.strftime("%Y-%m-%d %H:%M"), quand.strftime("%Y-%m-%d")
@@ -598,13 +611,13 @@ def tour(t, paliers, arme, vigie, etat):
             pousser(f"Info trading B {a}")
 
     # Mouvements anormaux (alertes.py) : une seule notification et un seul réveil par minute
-    nouvelles = vigie.examiner(t, prix, PRIX_OKX, DE_SECOURS, departager(prix))
+    nouvelles = effondrement(marche, t, prix, etat) + vigie.examiner(t, prix, PRIX_OKX, DE_SECOURS, departager(prix))
     if nouvelles:
         texte, priorite = alertes.message(nouvelles)
         if texte:
             ntfy(texte, priorite=priorite)
         for a in nouvelles:
-            noter_alerte(a.genre, a.actif, fmt(a.prix), a.texte, reveil=False)
+            noter_alerte(a.genre, a.actif, fmt(a.prix) if a.prix else "", a.texte, reveil=False)
         a_signaler = [f"{a.genre} {a.actif}" for a in nouvelles if a.genre != "hausse_48h"]
         if a_signaler:
             reveiller("Nouvelle alerte : " + ", ".join(a_signaler) + " (voir donnees/alertes.csv)")

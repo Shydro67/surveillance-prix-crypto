@@ -26,6 +26,7 @@ class Monde:
     def __init__(self):
         self.t, self.k, self.o, self.b = DEBUT, dict(BASE), dict(BASE), dict(BASE)
         self.jlp, self.cg, self.muets, self.recus, self.reveils = 3.3, {"JLP": 3.3}, set(), [], []
+        self.h = {f"C{i}": 1. for i in range(30)}                      # contrats de Hyperliquid (krach.py)
 
     def bouger(self, facteur, *places):
         for p in places:
@@ -52,6 +53,12 @@ class Monde:
             return {S.JLP_MINT: {"usdPrice": self.jlp}}
         return {i: {"usd": self.cg.get(CG[i], BASE.get(CG[i], 1))} for i in url.split("ids=")[1].split("&")[0].split(",")}
 
+    def result(self, timeout=None):
+        """La lecture de Hyperliquid demandée au début du tour."""
+        if "hyperliquid" in self.muets:
+            raise TimeoutError
+        return {c: (p, 5e6 if i < 20 else 5e5) for i, (c, p) in enumerate(self.h.items())}
+
     def telephone(self, message, priorite, titre=""):
         if "ntfy" in self.muets:
             raise urllib.error.HTTPError("https://ntfy.sh", 503, "en panne", {}, None)
@@ -72,6 +79,7 @@ class Pannes(unittest.TestCase):
         self.horloge, self.dormir = S.time.time, S.time.sleep
         S.time.time, S.time.sleep = lambda: self.m.t + 4, lambda s: None
         self.collectes, S.collectes.tout = S.collectes.tout, lambda h: ""
+        self.demander, S.krach.demander = S.krach.demander, lambda: self.m
         self.rattraper, S.rattrapage.tout = S.rattrapage.tout, lambda *a, **k: None
         os.environ.update(NTFY_TOKEN="x", NTFY_TOPIC="y")
         self.vigie, self.arme = alertes.Vigie(), {}
@@ -79,7 +87,7 @@ class Pannes(unittest.TestCase):
 
     def tearDown(self):
         S.time.time, S.time.sleep = self.horloge, self.dormir
-        S.collectes.tout, S.rattrapage.tout = self.collectes, self.rattraper
+        S.collectes.tout, S.rattrapage.tout, S.krach.demander = self.collectes, self.rattraper, self.demander
         for n, v in self.avant.items():
             setattr(S, n, v)
         os.environ.pop("NTFY_TOKEN"), os.environ.pop("NTFY_TOPIC")
@@ -95,6 +103,78 @@ class Pannes(unittest.TestCase):
 
     def sonneries(self):
         return [t for p, t in self.m.recus if p == "high"]
+
+    # --- tout le marché tombe d'un coup (krach.py) ---------------------------------------------------------------------
+
+    def effondrer(self, part, ailleurs=.03):
+        """En une minute : chaque contrat de Hyperliquid perd `part`, un peu plus pour les premiers ; SOL perd `ailleurs` chez Kraken et OKX, le BTC rien."""
+        self.m.h = {c: 1 - part - max(0, 5 - i) / 100 for i, c in enumerate(self.m.h)}
+        self.m.k["SOL"] = self.m.o["SOL"] = self.m.b["SOL"] = BASE["SOL"] * (1 - ailleurs)
+
+    def test_effondrement(self):
+        """Le téléphone sonne dans la minute, même la nuit, une seule fois ; le BTC n'a pas bougé et les autres alertes se taisent."""
+        for depart in (DEBUT, DEBUT + 12 * 3600):
+            with self.subTest(depart):
+                self.m.t, self.m.recus, self.m.h = depart, [], dict.fromkeys(self.m.h, 1.)
+                self.vigie, self.etat["krach"] = alertes.Vigie(), S.krach.Marche()
+                self.m.k["SOL"] = self.m.o["SOL"] = self.m.b["SOL"] = BASE["SOL"]
+                self.minutes(20)
+                self.assertEqual(self.m.recus, [])
+                self.effondrer(.09)
+                self.minutes(1)
+                self.assertEqual(len(self.sonneries()), 1)
+                texte = self.sonneries()[0]
+                self.assertIn("Tout le marché tombe : −9,0 % en 15 minutes (la moitié des 30 cryptos", texte)
+                self.assertIn("C0 −14 %, C1 −13 %, C2 −12 %, C3 −11 %, C4 −10 %, C5 −9 %", texte)
+                self.assertNotIn("C20 ", texte)                          # trop peu échangé pour la liste
+                self.minutes(120, lambda i: self.effondrer(.09 + .005 * i, .03) if i < 30 else None)
+                self.assertEqual(sum("Tout le marché" in t for _, t in self.m.recus), 1)
+
+    def test_effondrement_en_deux_temps(self):
+        self.minutes(20)
+        self.effondrer(.065)
+        self.minutes(1)
+        self.assertEqual([p for p, _ in self.m.recus], ["low"])
+        self.effondrer(.085)
+        self.minutes(3)
+        self.assertEqual([p for p, _ in self.m.recus], ["low", "high"])
+
+    def test_effondrement_que_les_autres_places_ne_voient_pas(self):
+        self.minutes(20)
+        self.effondrer(.3, ailleurs=.01)
+        self.minutes(2)
+        self.assertEqual(self.m.recus, [])
+        self.assertEqual(self.m.reveils, ["Nouvelle alerte : ecart_sources marché (voir donnees/alertes.csv)"])
+        self.effondrer(.3, ailleurs=.05)                                 # les autres places suivent : ce n'était pas une erreur
+        self.minutes(1)
+        self.assertEqual(len(self.sonneries()), 1)
+
+    def test_effondrement_juste_apres_un_changement_de_tour(self):
+        self.minutes(20)
+        S.sauver_relais(self.etat, {}, self.vigie, fin=True)
+        self.etat = {"echecs": 0, "aveugle": False, "heure": None, "jour": None, "clotures": {}, "signale_b": set()}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vigie = S.reprendre_relais(self.etat, {})
+        self.effondrer(.09)
+        self.minutes(1)
+        self.assertEqual(len(self.sonneries()), 1)
+        S.sauver_relais(self.etat, {}, self.vigie)                      # chaque heure : sans les prix, mais l'alerte ne resonnera pas
+        self.assertEqual(S.lire_json(S.F_RELAIS)["krach"], {"sonne": {"8": self.m.t - 60}, "releves": []})
+
+    def test_hyperliquid_muet(self):
+        self.m.muets.add("hyperliquid")
+        self.chute("k", "o", "b")
+        self.assertEqual(len(self.sonneries()), 1)
+
+    def test_effondrement_apres_une_panne_d_hyperliquid(self):
+        """Muet cinq minutes : les dix minutes qui restent suffisent."""
+        self.minutes(20)
+        self.m.muets.add("hyperliquid")
+        self.minutes(5)
+        self.m.muets.clear()
+        self.effondrer(.09)
+        self.minutes(1)
+        self.assertEqual(len(self.sonneries()), 1)
 
     # --- la chute ordinaire, puis chaque panne pendant la même chute -------------------------------------------------
 
