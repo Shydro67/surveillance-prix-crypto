@@ -14,14 +14,14 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | dvol | 1 h | Deribit : indice de volatilité attendue de BTC et ETH, moyennes des trois dernières heures finies, [fin de l'heure en secondes, moyenne] |
 | portefeuilles | 15 min | Hyperliquid : positions additionnées des 100 comptes les plus gagnants et des 100 plus perdants du mois |
 | avis | 5 min | StockTwits : messages récents classés haussiers ou baissiers par leurs auteurs (heure et avis seulement) |
-| etales | 1 min | Hyperliquid : ordres étalés (TWAP) qui viennent d'être lancés (`x`) et ceux vus arrêtés (`fin`) |
+| etales | 1 min | Hyperliquid : ordres étalés (TWAP) qui viennent d'être lancés (`x`) et ceux vus arrêtés (`fin`) ; `su` (depuis le 26/12/2026 au soir) : numéro -> heure, en ms, où ce programme a vu l'ordre pour la première fois |
 | parole | 1 min | Hyperliquid : pour chaque ordre étalé neuf, part de ses anciennes annonces que le même compte a vraiment exécutée |
 | cow | 1 min | CoW Swap (Ethereum) : ordres étalés d'un seul jeton contre dollars, ETH ou BTC, qui viennent d'être annoncés (`x`) ou annulés (`fin`) |
 | petit | à chaque gros achat | CoW Swap : ce que rendrait un achat de 1 000 $ fait 5 minutes après l'annonce d'un achat étalé d'au moins 20 000 $, puis revendu à la fin prévue |
 | prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure. Contrats à plus de 1 000 000 $ par jour |
 | prix1m_petits | 1 min | Même relevé, contrats de 200 000 à 1 000 000 $ par jour (depuis le 26/12/2026) ; leur volume est dans le `v` de prix1m |
 | prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid, à plus de 10 000 $ par jour (1 000 000 $ avant le 26/12/2026) |
-| prix500 | 1 min | Hyperliquid : contrats qui ont un ordre étalé en cours ou fini depuis moins d'une heure ; milieu du carnet et prix obtenu pour 500 $ à la vente et à l'achat |
+| prix500 | 1 min | Hyperliquid : contrats qui ont un ordre étalé en cours, ou fini ou arrêté depuis moins d'une heure (jusqu'au 26/12/2026 au soir : en cours seulement) ; milieu du carnet et prix obtenu pour 500 $ à la vente et à l'achat |
 | prix500_lighter | 1 min | Les mêmes contrats et les mêmes 500 $ chez Lighter, qui ne prend aucuns frais ; même unité que chez Hyperliquid (kPEPE : mille jetons) |
 | updown | 2 par min | Polymarket : ce que coûte la hausse ou la baisse de 7 cryptos sur les marchés de 5 et 15 minutes en cours, à la seconde 10 et à la seconde 20 |
 | pots | 1 min | Solana : comptes bruts des paris sportifs partagés, quand ils ont changé (`n` : comptes lus, `x` : adresse, contenu) ; rien avant l'ouverture. Voir pots.py |
@@ -30,8 +30,9 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 
 etales : une ligne de `x` = [heure de l'annonce en ms, contrat, sens (1 achat, -1 vente), taille en jetons, durée prévue en minutes,
 1 si l'ordre ne peut que fermer une position, numéro]. Un ordre qui attend un prix pour partir a un huitième élément : [ce prix, 1 s'il
-part au-dessus, -1 au-dessous] ; il ne partira peut-être jamais. `t` dit quand le relevé l'a su. Jeton au comptant : « @107 » (son numéro) ;
-contrat d'une place tierce : « #110003 » (son numéro officiel).
+part au-dessus, -1 au-dessous] ; il ne partira peut-être jamais. `t` dit quand la ligne a été écrite, et `su`, plus tôt, quand chaque ordre a été
+connu : la liste est relue toutes les 10 secondes. Jeton au comptant : « @107 » (son numéro) ; contrat d'une place tierce : « #110003 » (son numéro
+officiel).
 
 parole : une ligne de `x` = [numéro de l'ordre (celui de `etales`), part, nombre]. `part` = dollars exécutés / dollars annoncés par les ordres
 étalés que ce compte a déjà terminés, `nombre` = combien il y en a. null : pas de passé connu. Le compte lui-même n'est pas noté.
@@ -58,6 +59,7 @@ import math
 import os
 import signal
 import sys
+import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -292,9 +294,12 @@ def dvol(actif):
 
 # --- ordres étalés et prix obtenus ---------------------------------------------------------------------------------
 
-ETALES = "https://api.hypurrscan.io/twap/*"   # tous les ordres étalés lancés depuis 24 heures
+ETALES = "https://api.hypurrscan.io/twap/*"   # tous les ordres étalés lancés depuis 24 heures ; 1 000 lectures permises par minute
 KRAKEN = "https://futures.kraken.com/derivatives/api/v3/"
-_etales = {"noms": [], "vus": {}, "suivis": []}  # vus : numéro -> l'ordre était-il déjà arrêté ? suivis : contrats dont `prix500` lit le carnet
+# vus : numéro -> l'ordre était-il déjà arrêté ? su : numéro -> heure, en ms, où il a été vu d'abord ; vifs : contrat -> dernière heure où un ordre y
+# tournait ; suivis : contrats dont `prix500` lit le carnet
+_etales = {"noms": [], "vus": {}, "su": {}, "vifs": {}, "suivis": []}
+APRES = 3900                                  # secondes où un contrat est encore suivi après son dernier ordre : des essais y vendent une heure après
 _parole = {"attente": [], "lus": {}}          # ordres dont il reste à lire le passé du compte ; compte -> (heure de lecture, résultat)
 
 
@@ -321,21 +326,52 @@ def tri_etales(ordres, noms, vus, maintenant):
     return neufs, finis
 
 
-def contrats_suivis(ordres, noms, maintenant):
-    """Contrats qui ont un ordre étalé d'au moins 5 minutes en cours, ou dont la fin prévue date de moins d'une heure."""
-    return sorted({noms[w["a"]] for o in ordres for w in [o["action"]["twap"]]
-                   if w["a"] < len(noms) and w["m"] >= 5 and not o.get("ended") and maintenant < o["time"] / 1000 + 60 * (w["m"] + 60)})
+def contrats_vifs(ordres, noms, maintenant):
+    """Contrats qui ont un ordre étalé d'au moins 5 minutes en cours."""
+    return {noms[w["a"]] for o in ordres for w in [o["action"]["twap"]]
+            if w["a"] < len(noms) and w["m"] >= 5 and not o.get("ended") and maintenant < o["time"] / 1000 + 60 * w["m"]}
+
+
+def contrats_suivis(vifs, maintenant):
+    """Ceux qui ont un ordre en cours, puis ceux dont le dernier ordre a fini ou s'est arrêté depuis moins d'une heure, le plus récent d'abord. Hypurrscan
+    retire un ordre de sa liste dès sa fin prévue : c'est à ce programme de s'en souvenir (jusqu'au 26/12/2026, il perdait ces contrats à la minute de la
+    vente)."""
+    return sorted((c for c, t in vifs.items() if maintenant - t < APRES), key=lambda c: (-vifs[c], c))
+
+
+def dater(ordres, garde=3_600_000):
+    """Retient quand chaque ordre a été vu pour la première fois, tant qu'il est dans la liste et une heure au moins. Deux fils appellent cette fonction,
+    d'où `pop`, qui ne se plaint pas si l'autre est passé avant."""
+    su, ms = _etales["su"], round(time.time() * 1000)
+    presents = {o["hash"][2:14] for o in ordres}
+    for n in presents:
+        su.setdefault(n, ms)
+    for n in [n for n, vu in list(su.items()) if ms - vu > garde and n not in presents]:
+        su.pop(n, None)
+
+
+def guetter(pause=10):
+    """Relit la liste sans attendre la minute : un essai entre dès que l'ordre est connu. Une panne ne se note pas ici, `etales` la dira."""
+    while True:
+        time.sleep(pause)
+        try:
+            dater(lire(ETALES, delai=25))
+        except Exception:
+            pass
 
 
 def etales():
     ordres = lire(ETALES, delai=25)
+    dater(ordres)
     if not _etales["noms"] or any(len(_etales["noms"]) <= o["action"]["twap"]["a"] < 10000 for o in ordres):
         _etales["noms"] = [u["name"] for u in lire(HL, {"type": "meta"})["universe"]]
-    neufs, finis = tri_etales(ordres, _etales["noms"], _etales["vus"], time.time())
-    _etales["suivis"] = contrats_suivis(ordres, _etales["noms"], time.time())
+    maintenant, vifs = time.time(), _etales["vifs"]
+    neufs, finis = tri_etales(ordres, _etales["noms"], _etales["vus"], maintenant)
+    vifs.update(dict.fromkeys(contrats_vifs(ordres, _etales["noms"], maintenant), maintenant))
+    _etales["suivis"] = contrats_suivis(vifs, maintenant)
     comptes = {o["hash"][2:14]: o["user"] for o in ordres}
     _parole["attente"] += [(n[6], comptes[n[6]]) for n in neufs if n[4] >= 5 and len(n) == 7]
-    return [{"g": "etales", "x": sorted(neufs), "fin": finis}] if neufs or finis else []
+    return [{"g": "etales", "x": sorted(neufs), "fin": finis, "su": {n[6]: _etales["su"].get(n[6], round(maintenant * 1000)) for n in neufs}}] if neufs or finis else []
 
 
 def part_tenue(historique, prix):
@@ -411,22 +447,27 @@ def prix_obtenu(cote, dollars):
     return None
 
 
+def carnet500_hl(coin):
+    """[milieu, prix obtenu en vendant 500 $, prix payé en achetant 500 $] chez Hyperliquid ; None si un côté est vide ou illisible."""
+    try:
+        achats, ventes = ([(float(n["px"]), float(n["sz"])) for n in cote] for cote in lire(HL, {"type": "l2Book", "coin": coin}, delai=5)["levels"])
+    except Exception:
+        return None
+    return [float(f"{(achats[0][0] + ventes[0][0]) / 2:.6g}"), prix_obtenu(achats, 500), prix_obtenu(ventes, 500)] if achats and ventes else None
+
+
 def prix500():
     """Les archives publiques de carnets ne paraissent qu'à dates irrégulières : ces prix ne se retrouvent pas après coup."""
-    x = {}
-    for coin in _etales["suivis"]:
-        try:
-            achats, ventes = ([(float(n["px"]), float(n["sz"])) for n in cote] for cote in lire(HL, {"type": "l2Book", "coin": coin}, delai=5)["levels"])
-        except Exception:
-            continue                          # un carnet manqué ne fait pas perdre les autres
-        if achats and ventes:
-            x[coin] = [float(f"{(achats[0][0] + ventes[0][0]) / 2:.6g}"), prix_obtenu(achats, 500), prix_obtenu(ventes, 500)]
-    if _etales["suivis"] and not x:
+    suivis = _etales["suivis"]
+    with ThreadPoolExecutor(4) as quatre:
+        x = {c: p for c, p in zip(suivis, quatre.map(carnet500_hl, suivis)) if p}       # un carnet manqué ne fait pas perdre les autres
+    if suivis and not x:
         raise ValueError("aucun carnet lu")
     return [{"g": "prix500", "x": x}] if x else []
 
 
 LIGHTER = "https://mainnet.zklighter.elliot.ai/api/v1/"
+CARNETS_LIGHTER = 45                          # par minute, au plus : Lighter accorde 60 lectures par minute à une adresse, et officiel.py en prend dix
 _lighter = {"heure": 0, "marches": {}}        # sigle -> numéro du marché, relu toutes les heures
 
 
@@ -440,16 +481,21 @@ def carnet500(numero):
     return [float(f"{(achats[0][0] + ventes[0][0]) / 2:.6g}"), prix_obtenu(achats, 500), prix_obtenu(ventes, 500)] if achats and ventes else None
 
 
-def prix500_lighter():
-    """Pour vérifier l'essai à blanc joué chez Lighter : ses échanges sont publics le lendemain, pas ses carnets."""
-    if not _etales["suivis"]:
-        return []
+def marche_lighter(coin):
+    """Numéro du marché de Lighter qui porte la même crypto que ce contrat d'Hyperliquid, ou None."""
     if time.time() - _lighter["heure"] > 3600:
         _lighter["marches"] = {m["symbol"]: m["market_id"] for m in lire(LIGHTER + "orderBookDetails")["order_book_details"]
                                if m["market_type"] == "perp" and m["status"] == "active"}
         _lighter["heure"] = time.time()
-    numeros = {c: _lighter["marches"].get("1000" + c[1:] if c[0] == "k" and c[1:].isupper() else c) for c in _etales["suivis"]}
-    communs = [c for c, n in numeros.items() if n is not None]
+    return _lighter["marches"].get("1000" + coin[1:] if coin[0] == "k" and coin[1:].isupper() else coin)
+
+
+def prix500_lighter():
+    """Pour vérifier l'essai à blanc joué chez Lighter : ses échanges sont publics le lendemain, pas ses carnets."""
+    if not _etales["suivis"]:
+        return []
+    numeros = {c: marche_lighter(c) for c in _etales["suivis"]}
+    communs = [c for c, n in numeros.items() if n is not None][:CARNETS_LIGHTER]
     with ThreadPoolExecutor(4) as quatre:
         x = {c: p for c, p in zip(communs, quatre.map(lambda c: carnet500(numeros[c]), communs)) if p}
     if communs and not x:
@@ -647,20 +693,27 @@ def petits():
     return r
 
 
+def a_garder():
+    """Ce que le tour suivant reprendra : achats simulés, ouverts et finis ; contrats dont le dernier ordre étalé vient de finir ; heures où les derniers
+    ordres étalés ont été vus."""
+    return ("petits.json", _petits), ("vifs.json", _etales["vifs"]), ("su.json", _etales["su"])
+
+
 def garder(dossier):
-    """Achats simulés, ouverts et finis, gardés à côté du relevé : le tour suivant les reprend."""
-    chemin = os.path.join(dossier, "petits.json")
-    with open(chemin + ".tmp", "w") as f:
-        f.write(json.dumps(_petits, separators=(",", ":")))
-    os.replace(chemin + ".tmp", chemin)
+    for nom, contenu in a_garder():
+        chemin = os.path.join(dossier, nom)
+        with open(chemin + ".tmp", "w") as f:
+            f.write(json.dumps(contenu, separators=(",", ":")))
+        os.replace(chemin + ".tmp", chemin)
 
 
 def reprendre(dossier):
-    try:
-        with open(os.path.join(dossier, "petits.json")) as f:
-            _petits.update(json.load(f))
-    except (FileNotFoundError, ValueError):      # premier tour, ou fichier illisible : on repart de rien
-        pass
+    for nom, contenu in a_garder():
+        try:
+            with open(os.path.join(dossier, nom)) as f:
+                contenu.update(json.load(f))
+        except (FileNotFoundError, ValueError):  # premier tour, ou fichier illisible : on repart de rien
+            pass
 
 
 def cow():
@@ -792,6 +845,7 @@ def main(duree, dossier):
     lents, rapides = ThreadPoolExecutor(3), ThreadPoolExecutor(13)
     en_cours, ecrit = [], time.time()
     reprendre(dossier)
+    threading.Thread(target=guetter, daemon=True).start()
     while time.time() < fin and not arret["demande"]:
         minute = int(time.time() // 60)
         for t in taches(minute % 60):

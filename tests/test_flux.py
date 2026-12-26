@@ -94,6 +94,11 @@ class Flux(unittest.TestCase):
             self.assertAlmostEqual(x["kPEPE"][2], 500 / (1 + 399 / 102), 3)
         with mock.patch.dict(c._etales, suivis=[]):
             self.assertEqual(c.prix500_lighter(), [])
+        beaucoup, lus = [f"C{i}" for i in range(80)], []                    # un compte lance des ordres partout à la fois : la bourse refuserait tout
+        with mock.patch.dict(c._etales, suivis=beaucoup), mock.patch.object(c, "marche_lighter", lambda coin: coin), \
+                mock.patch.object(c, "carnet500", lambda numero: lus.append(numero) or [1, 1, 1]):
+            self.assertEqual(list(c.prix500_lighter()[0]["x"]), beaucoup[:c.CARNETS_LIGHTER])
+            self.assertEqual(len(lus), c.CARNETS_LIGHTER)
 
     def test_ordres_etales(self):
         def o(n, t, a=0, fin=None):
@@ -238,7 +243,8 @@ class Flux(unittest.TestCase):
             return dict({"time": (10000 - depuis) * 1000, "action": {"twap": {"a": contrat, "m": minutes}}}, **autre)
         noms = ["BTC", "ETH", "SOL", "XRP", "HYPE"]
         ordres = [o(4, 30, 60), o(0, 10, 4100), o(1, 10, 4300), o(2, 4, 60), o(3, 60, 60, ended="error"), o(10107, 30, 60)]
-        self.assertEqual(c.contrats_suivis(ordres, noms, 10000), ["BTC", "HYPE"])   # fini depuis plus d'une heure, trop court, arrêté, au comptant : non
+        self.assertEqual(c.contrats_vifs(ordres, noms, 10000), {"HYPE"})                # fini, trop court, arrêté, au comptant : non
+        self.assertEqual(c.contrats_suivis({"HYPE": 10000, "BTC": 6200, "ETH": 6000, "ARB": 9940}, 10000), ["HYPE", "ARB", "BTC"])      # en cours d'abord
 
         def reponse(url, corps, delai):
             if corps["coin"] == "SOL":
@@ -254,6 +260,68 @@ class Flux(unittest.TestCase):
                 c.prix500()
             with mock.patch.dict(c._etales, suivis=[]):
                 self.assertEqual(c.prix500(), [])
+
+    def test_un_contrat_reste_suivi_une_heure_apres_son_dernier_ordre(self):
+        def ordre(n, contrat, depart, **autre):
+            return dict({"time": depart * 1000, "hash": f"0x{n:012d}", "user": "0x0", "action": {"twap": {"a": contrat, "b": True, "s": "1", "m": 10, "r": False}}}, **autre)
+        liste, heure = [ordre(1, 0, 10_000), ordre(2, 1, 10_000)], [10_060]
+        with mock.patch.object(c, "lire", lambda *a, **k: liste), mock.patch.object(c.time, "time", lambda: heure[0]), \
+                mock.patch.dict(c._etales, noms=["BTC", "HYPE"], vus={}, su={}, vifs={}, suivis=[]), mock.patch.dict(c._parole, attente=[]):
+            c.etales()
+            self.assertEqual(c._etales["suivis"], ["BTC", "HYPE"])
+            liste[0]["ended"], heure[0] = "error", 10_120                           # le premier est arrêté en route
+            self.assertEqual((c.etales()[0]["fin"], c._etales["suivis"]), (["000000000001"], ["HYPE", "BTC"]))
+            liste.clear()                                                           # le second a fini : Hypurrscan retire les deux
+            heure[0] = 10_660
+            c.etales()
+            self.assertEqual(c._etales["suivis"], ["HYPE", "BTC"])                  # le dernier fini d'abord
+            with tempfile.TemporaryDirectory() as d:                                # le tour suivant s'en souvient
+                c.garder(d)
+                c._etales["vifs"].clear()
+                c.reprendre(d)
+            heure[0] = 10_060 + c.APRES
+            c.etales()
+            self.assertEqual(c._etales["suivis"], ["HYPE"])
+            heure[0] = 10_120 + c.APRES
+            c.etales()
+            self.assertEqual(c._etales["suivis"], [])
+
+    def test_chaque_ordre_est_date_des_qu_il_est_vu(self):
+        def ordre(n, depart):
+            return {"time": depart * 1000, "hash": f"0x{n:012d}", "user": "0x0", "action": {"twap": {"a": 0, "b": True, "s": "1", "m": 10, "r": False}}}
+        liste, heure, passages = [ordre(1, 9_990)], [10_000.0], []
+
+        def dormir(secondes):
+            heure[0] += secondes
+            passages.append(secondes)
+            if len(passages) == 2:
+                liste.append(ordre(2, 10_015))
+            if len(passages) == 6:
+                raise KeyboardInterrupt
+
+        def lire(url, corps=None, delai=12):
+            if len(passages) == 3:
+                raise OSError("site muet")                                           # une lecture ratée ne coûte que dix secondes
+            return liste
+        with mock.patch.object(c, "lire", lire), mock.patch.object(c.time, "time", lambda: heure[0]), mock.patch.object(c.time, "sleep", dormir), \
+                mock.patch.dict(c._etales, noms=["BTC"], vus={}, su={}, vifs={}, suivis=[]), mock.patch.dict(c._parole, attente=[]):
+            self.assertEqual(c.etales()[0]["su"], {"000000000001": 10_000_000})
+            with self.assertRaises(KeyboardInterrupt):
+                c.guetter()
+            l, = c.etales()
+            self.assertEqual(([x[6] for x in l["x"]], l["su"]), (["000000000002"], {"000000000002": 10_020_000}))       # vu à la deuxième lecture, écrit à la minute
+            with tempfile.TemporaryDirectory() as d:                                # le tour suivant l'annonce de nouveau, avec la même heure
+                c.garder(d)
+                c._etales["su"].clear()
+                c._etales["vus"].clear()
+                c.reprendre(d)
+            self.assertEqual(c.etales()[0]["su"], {"000000000001": 10_000_000, "000000000002": 10_020_000})
+            heure[0] += 3_601
+            c.etales()
+            self.assertEqual(c._etales["su"], {"000000000001": 10_000_000, "000000000002": 10_020_000})        # toujours dans la liste : même date
+            liste.clear()
+            c.etales()
+            self.assertEqual(c._etales["su"], {})                                   # rien ne s'accumule
 
     def test_prix_des_marches_de_5_et_15_minutes(self):
         depart = calendar.timegm((2026, 12, 24, 10, 0, 0))
