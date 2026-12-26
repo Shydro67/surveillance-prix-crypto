@@ -316,7 +316,9 @@ class Flux(unittest.TestCase):
                 c._etales["vus"].clear()
                 c.reprendre(d)
             self.assertEqual(c.etales()[0]["su"], {"000000000001": 10_000_000, "000000000002": 10_020_000})
-            heure[0] += 3_600
+            heure[0] += 3_601
+            c.etales()
+            self.assertEqual(c._etales["su"], {"000000000001": 10_000_000, "000000000002": 10_020_000})        # toujours dans la liste : même date
             liste.clear()
             c.etales()
             self.assertEqual(c._etales["su"], {})                                   # rien ne s'accumule

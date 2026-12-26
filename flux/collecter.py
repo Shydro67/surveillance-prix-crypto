@@ -340,12 +340,14 @@ def contrats_suivis(vifs, maintenant):
 
 
 def dater(ordres, garde=3_600_000):
-    """Retient quand chaque ordre a été vu pour la première fois. Une heure de mémoire suffit : un ordre plus ancien n'est plus une nouveauté."""
+    """Retient quand chaque ordre a été vu pour la première fois, tant qu'il est dans la liste et une heure au moins. Deux fils appellent cette fonction,
+    d'où `pop`, qui ne se plaint pas si l'autre est passé avant."""
     su, ms = _etales["su"], round(time.time() * 1000)
-    for o in ordres:
-        su.setdefault(o["hash"][2:14], ms)
-    for n in [n for n, vu in list(su.items()) if ms - vu > garde]:
-        del su[n]
+    presents = {o["hash"][2:14] for o in ordres}
+    for n in presents:
+        su.setdefault(n, ms)
+    for n in [n for n, vu in list(su.items()) if ms - vu > garde and n not in presents]:
+        su.pop(n, None)
 
 
 def guetter(pause=10):
@@ -369,7 +371,7 @@ def etales():
     _etales["suivis"] = contrats_suivis(vifs, maintenant)
     comptes = {o["hash"][2:14]: o["user"] for o in ordres}
     _parole["attente"] += [(n[6], comptes[n[6]]) for n in neufs if n[4] >= 5 and len(n) == 7]
-    return [{"g": "etales", "x": sorted(neufs), "fin": finis, "su": {n[6]: _etales["su"][n[6]] for n in neufs}}] if neufs or finis else []
+    return [{"g": "etales", "x": sorted(neufs), "fin": finis, "su": {n[6]: _etales["su"].get(n[6], round(maintenant * 1000)) for n in neufs}}] if neufs or finis else []
 
 
 def part_tenue(historique, prix):
