@@ -92,3 +92,8 @@ Les réglages sensibles (jetons, canal, paliers) sont dans les Secrets du dépô
 
 `carnets_5_15/enregistrer.py`, lancé à la main par `.github/workflows/carnets_5_15.yml`, note chaque seconde les carnets
 publics des tours « up or down » de sept cryptos. Lecture seule, sans clé. Les fichiers sont joints aux passages, 30 jours.
+
+## Carnets des actions en jetons (relevé temporaire, 28 au 31/12/2026)
+
+`carnets_jetons/enregistrer.py`, lancé par `.github/workflows/carnets_jetons.yml`, note en direct les trois premiers prix de chaque côté et
+chaque échange de 56 actions et fonds en jetons chez Kraken. Lecture seule, sans clé. Fichiers joints aux passages, 60 jours.

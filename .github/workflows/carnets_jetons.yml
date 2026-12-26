@@ -1,0 +1,47 @@
+name: Carnets des actions en jetons
+
+# Relevé temporaire d'une semaine de bourse (28 au 31/12/2026) : données publiques, sans clé ni ordre. Le résultat est rangé
+# dans les fichiers joints aux passages (« artifacts »), jamais dans le dépôt.
+on:
+  schedule:
+    - cron: "40 0 28 12 *"   # lundi 28/12/2026, juste avant l'ouverture de 1 h UTC ; à retirer ensuite
+  workflow_dispatch:
+    inputs:
+      restants:
+        description: "Passages de 5 h 45 encore à faire, celui-ci compris (16 au plus)"
+        default: "1"
+
+concurrency:
+  group: carnets-jetons
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  enregistrer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet websockets==17.4
+      - run: python carnets_jetons/enregistrer.py 20700 jetons.jsonl.gz
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jetons-${{ github.run_id }}
+          path: jetons.jsonl.gz
+          retention-days: 60
+      - name: Passage suivant
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESTANTS: ${{ inputs.restants || '16' }}
+        run: |
+          n=$((RESTANTS - 1))
+          if [ "$n" -ge 1 ] && [ "$n" -le 15 ]; then
+            gh workflow run carnets_jetons.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f restants="$n"
+          fi
