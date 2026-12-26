@@ -310,5 +310,41 @@ class Flux(unittest.TestCase):
         self.assertEqual((r[0]["g"], r[0]["quoi"]), ("panne", "x"))
 
 
+class Pots(unittest.TestCase):
+    def setUp(self):
+        c.pots._etat.update(ouvert=False, notes={}, fermetures={})
+
+    def compte(self, ferme, pot):
+        return c.pots.base64.b64encode(c.pots.MARCHE + bytes(75) + c.pots.struct.pack("<qQ", ferme, pot)).decode()
+
+    def test_rien_tant_que_le_programme_est_absent(self):
+        with mock.patch.object(c.pots, "solana", return_value={"value": None}) as s:
+            self.assertEqual([c.pots.pots_et_cotes(m) for m in range(20)], [[]] * 20)
+            self.assertEqual(s.call_count, 2)
+
+    def test_note_seulement_ce_qui_change(self):
+        t = 1_800_000_000
+        c.pots._etat["ouvert"] = True
+        lus = {"proche": self.compte(t + 600, 1), "loin": self.compte(t + 90000, 1)}
+        with mock.patch.object(c.pots, "comptes", lambda: dict(lus)), mock.patch.object(c.pots.time, "time", lambda: t):
+            self.assertEqual([a for a, _ in c.pots.pots(1)[0]["x"]], ["proche"])
+            self.assertEqual(c.pots.pots(2), [])
+            lus["proche"] = self.compte(t + 600, 2)
+            self.assertEqual(c.pots.pots(3)[0]["x"], [["proche", lus["proche"]]])
+            self.assertEqual([a for a, _ in c.pots.pots(15)[0]["x"]], ["loin"])
+
+    def test_cotes_pres_d_une_fermeture_seulement(self):
+        t = 1_800_000_000
+        e = {"title": "A vs. B", "startTime": "x", "markets": [{"sportsMarketType": "moneyline", "groupItemTitle": "A", "bestBid": .4, "bestAsk": .41},
+                                                               {"sportsMarketType": "spreads", "question": "A -1.5"}]}
+        with mock.patch.object(c.pots, "lire", return_value=[e]) as l, mock.patch.object(c.pots.time, "time", lambda: t):
+            c.pots._etat["fermetures"] = {"m": t + 90000}
+            self.assertEqual(c.pots.cotes(5), [])
+            c.pots._etat["fermetures"] = {"m": t + 600}
+            self.assertEqual(c.pots.cotes(6), [])
+            self.assertEqual(l.call_count, 0)
+            self.assertEqual(c.pots.cotes(5)[0]["x"][0], ["A vs. B", "x", [["A", .4, .41]]])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,8 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid |
 | prix500 | 1 min | Hyperliquid : contrats qui ont un ordre étalé en cours ou fini depuis moins d'une heure ; milieu du carnet et prix obtenu pour 500 $ à la vente et à l'achat |
 | updown | 2 par min | Polymarket : ce que coûte la hausse ou la baisse de 7 cryptos sur les marchés de 5 et 15 minutes en cours, à la seconde 10 et à la seconde 20 |
+| pots | 1 min | Solana : comptes bruts des paris sportifs partagés, quand ils ont changé (`x` : adresse, contenu) ; rien avant l'ouverture. Voir pots.py |
+| cotes_foot | 5 min, puis 1 | Polymarket : prix d'achat et de vente des matchs dont un pot va fermer (`x` : match, début, [issue, achat, vente]) |
 | prix_kraken | 30 min | Kraken Futures : par contrat, milieu du carnet et prix obtenu pour 5 000 $ à la vente et à l'achat (null si le carnet est trop court) |
 
 etales : une ligne de `x` = [heure de l'annonce en ms, contrat, sens (1 achat, -1 vente), taille en jetons, durée prévue en minutes,
@@ -56,6 +58,8 @@ import sys
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+
+import pots
 
 ACTIFS = ("BTC", "ETH", "SOL")
 SEUILS = (0.001, 0.005, 0.01, 0.02)
@@ -628,7 +632,7 @@ def taches(minute):
     l += [(f"carnet {p} {a}", carnet, (p, a)) for p in PLACES for a in ACTIFS]
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
     l += [("etales", etales, ()), ("parole", parole, ()), ("cow", cow, ()), ("petits", petits, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz")),
-          ("updown", updown, ())]
+          ("updown", updown, ()), ("pots", pots.pots_et_cotes, (minute,))]
     if minute % 5 == 0:
         l += [("contrats", contrats, ())]
         l += [(f"avis {a}", avis, (a,)) for a in ACTIFS]
@@ -673,7 +677,7 @@ def main(duree, dossier):
     while time.time() < fin and not arret["demande"]:
         minute = int(time.time() // 60)
         for t in taches(minute % 60):
-            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "parole", "cow", "petits", "prix1m", "prix500", "updown")) else lents).submit(executer, t))
+            en_cours.append((rapides if t[0].startswith(("carnet", "contrats", "liquid", "avis", "etales", "parole", "cow", "petits", "prix1m", "prix500", "updown", "pots")) else lents).submit(executer, t))
         while int(time.time() // 60) == minute and time.time() < fin and not arret["demande"]:
             time.sleep(0.5)
         finis = [f for f in en_cours if f.done()]
