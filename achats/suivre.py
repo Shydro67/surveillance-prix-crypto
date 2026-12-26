@@ -2,6 +2,7 @@
 
     python3 achats/suivre.py DOSSIER                              nouvelles annonces, achats simulés, reventes à la fin prévue
     python3 achats/suivre.py DOSSIER 2026-11-01 2026-12-01        rejoue ces jours-là, dans un dossier vide
+    python3 achats/suivre.py DOSSIER/petits petits                pareil, pour les seuls achats de 2 000 à 20 000 $ sur Ethereum
 
 Aucun ordre réel, aucun compte, aucune clé : annonces, bassins et montants se lisent sur les chaînes, par des nœuds publics.
 
@@ -13,6 +14,8 @@ Aucun ordre réel, aucun compte, aucune clé : annonces, bassins et montants se 
 
 Trois fichiers dans DOSSIER, une ligne par achat, jamais réécrits : annonces.jsonl, puis entrees.jsonl (ce qu'on sait à l'achat, noté avant de
 connaître la suite), puis sorties.jsonl. etat.json dit où reprendre. Le tri par contrat Binance, la note et le jugement sont faits ailleurs.
+
+Les petits achats d'Ethereum ont leur propre dossier : l'essai scellé du 23/12/2026 ne lit que les gros, et sa règle ne change pas.
 """
 import calendar
 import json
@@ -28,7 +31,7 @@ MISES = (1000, 3000)
 ATTENTE, DUREE_MIN = 300, 1800
 SORTIE_MIN, SORTIE_MAX = 3900, 72 * 3600
 PATIENCE = 24 * 3600                              # un achat ou une revente que tous les bassins refusent encore après ce délai est noté comme tel
-TAILLE = {"Ethereum": 20000}                      # 2 000 $ ailleurs
+TAILLE = {"Ethereum": 20000}                      # 2 000 $ ailleurs, et pour le suivi à part des petits
 ACTIONS = "AAPL|AMD|AMZN|BABA|COIN|COST|CRCL|CSPX|GME|GOOGL|HOOD|INTC|JPM|LLY|META|MSFT|MSTR|NFLX|NVDA|ORCL|PLTR|QQQ|SNDK|SPY|TSLA|TSM|UNH|WMT|XOM"
 COPIE = re.compile(r"(?i:USD|EUR|GBP|BRL|CHF|JPY|ETH|BTC|DAI|BPT|-LP|/|GOLD|XAU|PAXG|^(PT|YT|SY)-|^(UNI-V|CRV2|3CRV|AMM|BB-|50|80|SVB)"
                    r"|SOL$|^B?(" + ACTIONS + r")[BC]?$)|^[A-Z.]+(on|x)$|^x[A-Z]+x$")
@@ -123,8 +126,9 @@ def connaitre(ch, adresses, jetons):
         jetons[ch + x] = ["ETH", 18] if x == "0x" + "e" * 40 or x == chaine.ZERO else [texte(r[k]), chaine.mot(r[k + len(l)], 0)]
 
 
-def retenir(ch, plans, jetons):
+def retenir(ch, plans, jetons, petits=False):
     """Taille en dollars (monnaie donnée au cours de minuit, heure universelle), puis tri par taille et par nom."""
+    bas, haut = (2000, TAILLE[ch]) if petits else (TAILLE.get(ch, 2000), float("inf"))
     connaitre(ch, [p[x] for p in plans for x in ("vend", "jeton")], jetons)
     gardes = []
     for p in plans:
@@ -133,7 +137,7 @@ def retenir(ch, plans, jetons):
             continue
         genre = PAYEES[ch][p["vend"]]
         usd = p.pop("quantite") / 10 ** dv * (chaine.cours(MONNAIE[genre], p["ts"] // 86400 * 86400) if genre != "S" else 1)
-        if usd >= TAILLE.get(ch, 2000) and not COPIE.search(sigle):
+        if bas <= usd < haut and not COPIE.search(sigle):
             p["mini"] = p["mini"] / 10 ** dec if p["mini"] > 1 else 0
             gardes.append({"chaine": ch, **p, "sigle": sigle, "decimales": dec, "usd": round(usd, 2),
                            "sortie": int(max(SORTIE_MIN, min(p["sortie"], SORTIE_MAX)))})
@@ -276,7 +280,7 @@ def en_parallele(f, l, n):
         return list(ex.map(un, l))
 
 
-def releve(dossier, debut=None, fin=None):
+def releve(dossier, debut=None, fin=None, petits=False):
     """Un tour. Rend le nombre de pannes : rien n'est perdu, le tour suivant reprend."""
     os.makedirs(dossier, exist_ok=True)
     f_etat, f_annonces, f_entrees, f_sorties = (os.path.join(dossier, n) for n in ("etat.json", "annonces.jsonl", "entrees.jsonl", "sorties.jsonl"))
@@ -290,10 +294,10 @@ def releve(dossier, debut=None, fin=None):
         a = etat["blocs"].get(ch) or chaine.bloc_a(ch, debut, (dernier, heure))
         b = chaine.bloc_a(ch, fin, (dernier, heure)) - 1 if fin else dernier - RECUL[ch]
         plans = annonces(ch, a, b) if b >= a else []
-        return max(a, b + 1), len(plans), retenir(ch, plans, etat["jetons"])
+        return max(a, b + 1), len(plans), retenir(ch, plans, etat["jetons"], petits)
 
     connues = {a["id"] for a in lignes(f_annonces)}
-    for ch, r, erreur in en_parallele(nouvelles, list(chaine.NOEUDS), 5):
+    for ch, r, erreur in en_parallele(nouvelles, ["Ethereum"] if petits else list(chaine.NOEUDS), 5):
         if erreur:
             pannes += 1
             print(f"{ch} : annonces illisibles, reprises au prochain tour ({erreur})")
@@ -328,5 +332,6 @@ def releve(dossier, debut=None, fin=None):
 
 if __name__ == "__main__":
     jour = lambda x: calendar.timegm(time.strptime(x, "%Y-%m-%d"))
-    dates = [jour(x) for x in sys.argv[2:4]]
-    print("Pannes :", releve(sys.argv[1], *(dates or [jour("2026-12-18")])))
+    petits = sys.argv[2:] == ["petits"]
+    dates = [] if petits else [jour(x) for x in sys.argv[2:4]]
+    print("Pannes :", releve(sys.argv[1], *(dates or [jour("2026-12-18")]), petits=petits))
