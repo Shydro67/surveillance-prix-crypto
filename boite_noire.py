@@ -9,8 +9,12 @@ seules les cinq dernières minutes sont gardées en mémoire. Dès que la baisse
   - toutes les 10 secondes, les devis publics de Jupiter, sans portefeuille ni clé : 1 000 $ de JLP contre chacun des cinq jetons Solana les plus tombés, contre
     des SOL et contre des dollars.
 
+Aux mêmes instants, Kraken (`kraken.py`) : l'état déclaré par la bourse et le carnet des dix cryptos les plus tombées, avec le temps de réponse et les erreurs.
+Personne ne l'attend : lente ou en panne, elle ne retarde pas les autres lectures.
+
 Quarante-huit heures après, une fois par minute pendant dix minutes : les mêmes carnets, et les devis dans l'autre sens pour les quantités reçues une minute après
-le signal. Chaque semaine, une répétition d'une minute en marché calme (`essai.jsonl.gz`) vérifie que tout s'écrit ; le fil est prévenu sinon.
+le signal. Chaque semaine, et à chaque nouvelle version d'ici (`VERSION`), une répétition d'une minute en marché calme (`essai.jsonl.gz`) vérifie que tout
+s'écrit ; le fil est prévenu sinon.
 
 Une chute brusque (1,5 % en une minute, puis de nouveau à 2 %) est enregistrée plus lentement, pour une règle qui achète dix minutes après : une lecture par
 minute pendant 70 minutes, le carnet des dix cryptos que cette règle achèterait et des dix plus échangées, les mêmes devis. Revente 48 heures après, pour les
@@ -20,7 +24,8 @@ donnees/krach/<date>_<heure UTC>.jsonl.gz (`…_brusque` pour une chute brusque)
   {"signal": 6, "t": …, "reference": {crypto: médiane des 15 minutes d'avant}, "volumes": {crypto: dollars en 24 h}}      à chaque seuil franchi
   {"t": instant, "commun": baisse commune en %, "prix": {crypto: milieu},
    "carnets": {crypto: [heure de la bourse en ms, [[prix, taille], …] des acheteurs, [[prix, taille], …] des vendeurs]},
-   "devis": {jeton: {"donne": quantité vendue, "recu": quantité achetée, "impact": …, "bloc": …}}}                       quantités dans la plus petite unité
+   "devis": {jeton: {"donne": quantité vendue, "recu": quantité achetée, "impact": …, "bloc": …}},                       quantités dans la plus petite unité
+   "kraken": {"etat": […], crypto: […]}}                                                    voir kraken.py ; null : pas encore de réponse à la fin de la prise
 Données publiques de marché uniquement. Une panne d'ici n'arrête ni le relevé ni les alertes.
 """
 import gzip
@@ -30,11 +35,13 @@ import threading
 import time
 import urllib.parse
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 import collectes
 import krach
+import kraken
 
+VERSION = 2                             # à augmenter quand l'enregistrement change : il est alors répété tout de suite
 DOSSIER = os.path.join(collectes.ICI, "donnees", "krach")
 HL = "https://api.hyperliquid.xyz/info"
 PAS_S, DEVIS_S, DUREE_S, ACHAT_S = 5, 10, 600, 60                         # effondrement ; dernière valeur : secondes entre le signal et l'achat
@@ -84,19 +91,21 @@ def _jlp_pour(dollars):
 class Prise:
     """Un enregistrement : quelles cryptos, quels échanges, à quelle cadence, dans quel fichier."""
 
-    def __init__(self, nom, pas, fin, cryptos=(), echanges=None, signal=None, achat=ACHAT_S):
+    def __init__(self, nom, pas, fin, cryptos=(), echanges=None, signal=None, achat=ACHAT_S, kraken=None):
         self.nom, self.pas, self.fin, self.cryptos, self.echanges = nom, pas, fin, list(cryptos), echanges or {}
+        self.kraken, self.en_vol = dict(kraken or {}), []          # {crypto: paire}, et lectures de Kraken lancées
         self.signal, self.achat = signal, achat                    # instant du signal, si une revente est à prévoir ; secondes entre lui et l'achat
         self.lignes, self.prochaine, self.prochain_devis = [], 0, 0
         self.attendus = self.obtenus = 0
 
-    def lire(self, t, ligne, equipe):
+    def lire(self, t, ligne, equipe, equipe_kraken):
         self.prochaine = t + self.pas - .5
         travaux = {("carnets", c): equipe.submit(_carnet, c) for c in self.cryptos}
         if t >= self.prochain_devis:
             self.prochain_devis = t + max(self.pas, DEVIS_S) - .5
             travaux.update({("devis", j): equipe.submit(_devis, *e) for j, e in self.echanges.items()})
-        lu = {"carnets": {}, "devis": {}}
+        lu = {"carnets": {}, "devis": {}, "kraken": dict.fromkeys(["etat", *self.kraken])}
+        self.en_vol = [x for x in self.en_vol if not x.done()] + [equipe_kraken.submit(self._lire_kraken, lu["kraken"], c) for c in lu["kraken"]]
         for (quoi, nom), travail in travaux.items():
             self.attendus += 1
             try:
@@ -106,7 +115,11 @@ class Prise:
                 lu[quoi][nom] = f"{type(e).__name__} {getattr(e, 'code', '')}".strip()
         self.lignes.append({**ligne, **lu})
 
+    def _lire_kraken(self, ou, crypto):
+        ou[crypto] = kraken.etat() if crypto == "etat" else kraken.carnet(self.kraken[crypto])
+
     def ecrire(self):
+        wait(self.en_vol, timeout=DELAI)
         os.makedirs(DOSSIER, exist_ok=True)
         chemin = os.path.join(DOSSIER, self.nom + ".jsonl.gz")
         with gzip.open(chemin + ".tmp", "wt", encoding="utf-8") as f:
@@ -125,7 +138,7 @@ class Prise:
     def suite(self, t):
         """Ce qu'il reste à enregistrer, pour le tour suivant. La revente est prévue par la partie qui contient l'achat."""
         return {"nom": self.nom + "_suite", "quand": 0, "fin": self.fin, "cryptos": self.cryptos, "echanges": self.echanges,
-                "signal": self.signal if self.signal and t < self.signal + self.achat else None, "achat": self.achat}
+                "signal": self.signal if self.signal and t < self.signal + self.achat else None, "achat": self.achat, "kraken": self.kraken}
 
 
 class Boite(threading.Thread):
@@ -136,12 +149,15 @@ class Boite(threading.Thread):
         e = etat or {}
         self.marche, self.prevenir = marche, prevenir
         self.sonne = {float(n): t for n, t in e.get("sonne", {}).items()}       # seuil -> instant du dernier enregistrement
-        self.retours, self.essai = e.get("retours", []), e.get("essai", 0)      # prises à faire 48 heures après ; dernière répétition
+        self.retours = e.get("retours", [])                                     # prises à faire 48 heures après
+        self.essai = e.get("essai", 0) if e.get("version") == VERSION else 0    # dernière répétition
+        self.kraken, self.kraken_lu, self.equipe_kraken = kraken.Paires(), 0, ThreadPoolExecutor(36)       # à part : lente, elle occuperait toute l'équipe
         self.avant, self.prises, self.equipe = deque(maxlen=AVANT), [], ThreadPoolExecutor(12)
         self.a_publier, self.fini, self.panne, self.verrou = False, False, None, threading.Lock()
 
     def etat(self):
-        return {"sonne": self.sonne, "retours": self.retours + [p.suite(time.time()) for p in list(self.prises) if p.pas == LENT_S], "essai": self.essai}
+        return {"sonne": self.sonne, "retours": self.retours + [p.suite(time.time()) for p in list(self.prises) if p.pas == LENT_S], "essai": self.essai,
+                "version": VERSION}
 
     def occupee(self):
         """Une prise rapide est en cours : le script attend sa fin avant de laisser la place au tour suivant. Une prise lente, elle, sera continuée."""
@@ -162,13 +178,16 @@ class Boite(threading.Thread):
             time.sleep(max(.5, PAS_S - (time.time() - debut)))
 
     def passage(self, t):
+        if t - self.kraken_lu > 59:
+            self.kraken_lu = t
+            self.equipe_kraken.submit(self.kraken.suivre)
         for r in [r for r in self.retours if r["quand"] <= t]:
             self.retours.remove(r)
             if "fin" not in r:
                 self.prises.append(Prise(r["nom"], LENT_S if r["nom"] != "essai_48h" else PAS_S, t + r["duree"], r["cryptos"],
-                                         {j: ({**JETONS, **TOUJOURS}[j], JLP, n) for j, n in r["recus"].items()}))
+                                         {j: ({**JETONS, **TOUJOURS}[j], JLP, n) for j, n in r["recus"].items()}, kraken=r.get("kraken")))
             elif r["fin"] > t:
-                self.prises.append(Prise(r["nom"], LENT_S, r["fin"], r["cryptos"], r["echanges"], r["signal"], r["achat"]))
+                self.prises.append(Prise(r["nom"], LENT_S, r["fin"], r["cryptos"], r["echanges"], r["signal"], r["achat"], r.get("kraken")))
         try:
             prix = collectes._json(HL, {"type": "allMids"}, DELAI)
             commun, ecarts = self.marche.baisse(prix)
@@ -192,7 +211,7 @@ class Boite(threading.Thread):
             ligne = {"t": round(t, 1), "commun": None, "prix": {}}              # les carnets et les devis répondent peut-être encore
         for p in list(self.prises):
             if t >= p.prochaine:
-                p.lire(t, ligne, self.equipe)
+                p.lire(t, ligne, self.equipe, self.equipe_kraken)
                 if p.pas == LENT_S and p.attendus and len(p.lignes) % 10 == 0:      # si la machine est perdue, ce qui est écrit ne l'est pas
                     p.ecrire()
             if t >= p.fin:
@@ -212,6 +231,7 @@ class Boite(threading.Thread):
             self.prises.append(p)
         p.signal, p.cryptos = t, list(dict.fromkeys(choix + autres))[:CRYPTOS_MAX]
         p.lignes.append({"signal": niveau, "t": round(t, 1), "reference": {c: m for c, (m, _) in self.marche.reference.items()}, "volumes": volume})
+        self.equipe_kraken.submit(lambda: p.kraken.update(self.kraken.plus_tombees(ecarts)))      # connues à la lecture suivante
         combien = _jlp_pour(MISE)
         p.echanges.update({j: (JLP, a, combien) for j, a in {**{c: JETONS[c] for c in [c for c in pires if c in JETONS][:JETONS_LUS]}, **TOUJOURS}.items()
                            if j not in p.echanges})
@@ -226,12 +246,15 @@ class Boite(threading.Thread):
             self.retours.append(p.suite(t))
         if revente:
             self.retours.append({"nom": p.nom + "_48h", "quand": p.signal + (120 if essai else RETOUR_APRES_S), "duree": 15 if essai else DUREE_S,
-                                 "cryptos": p.cryptos, "recus": p.recus()})
+                                 "cryptos": p.cryptos, "recus": p.recus(), "kraken": p.kraken})
         p.ecrire()
         self.a_publier = True
         print(f"Boîte noire : {p.nom} écrit, {p.obtenus} réponses sur {p.attendus}.", flush=True)
         if p.obtenus < .8 * p.attendus or not p.attendus and not coupee or revente and not self.retours[-1]["recus"]:
             self.prevenir(f"Boîte noire des effondrements (boite_noire.py) : {p.obtenus} réponses seulement sur {p.attendus} pour {p.nom}.")
+        chez_kraken = [kraken.bonne(v) for x in p.lignes for v in x.get("kraken", {}).values()]
+        if essai and (sum(chez_kraken) < .8 * len(chez_kraken) or len(p.kraken) < kraken.ACHETEES):      # en pleine chute, ces pannes sont ce qu'on veut savoir
+            self.prevenir(f"Boîte noire des effondrements (kraken.py) : {sum(chez_kraken)} réponses de Kraken sur {len(chez_kraken)} pour {p.nom}.")
 
     def fermer(self, t=None):
         """Fin du tour : écrit ce qui est déjà enregistré."""

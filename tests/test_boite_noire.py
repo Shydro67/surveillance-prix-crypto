@@ -6,16 +6,21 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import urllib.error
+from concurrent.futures import Future
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import boite_noire as B  # noqa: E402
 import krach  # noqa: E402
+import kraken  # noqa: E402
 
 DEBUT = 1_797_861_600
 SOLANA = list(B.JETONS)[:8]
 CRYPTOS = SOLANA + [f"C{i}" for i in range(30)]
+CHEZ_KRAKEN = ["SEULE", "XDG"] + CRYPTOS[:6] + CRYPTOS[8:]            # de la plus échangée à la moins ; SEULE n'existe que chez Kraken
 
 
 class Marche:
@@ -23,8 +28,26 @@ class Marche:
 
     def __init__(self):
         self.prix, self.muets, self.demandes = dict.fromkeys(CRYPTOS, 100.), set(), 0
+        self.la_bas, self.etat, self.erreurs = {}, "online", {}       # Kraken : prix qui s'écartent, état déclaré, {question: erreur}
+
+    def kraken(self, question):
+        nom, _, reste = question.partition("?")
+        if nom in self.erreurs:
+            if isinstance(self.erreurs[nom], str):
+                return {"error": [self.erreurs[nom]]}
+            self.erreurs[nom]()
+        paire = {"wsname": "", "aclass_base": "currency", "status": "online"}
+        r = {"SystemStatus": lambda: {"status": self.etat, "timestamp": "…"},
+             "AssetPairs": lambda: {**{c + "ZUSD": {**paire, "wsname": c + "/USD"} for c in CHEZ_KRAKEN + ["XBT", "USDC"]},
+                                    "FERMEEZUSD": {**paire, "wsname": "FERMEE/USD", "status": "cancel_only"}, "JUPEUR": {**paire, "wsname": "JUP/EUR"}},
+             "Ticker": lambda: {c + "ZUSD": {"c": [str(self.la_bas.get(c, self.prix.get(c, 100.))), "1"], "p": ["1", "1"], "v": ["1", str(9e6 - i * 1e5)]}
+                                for i, c in enumerate(["FERMEE", "XBT", "USDC"] + CHEZ_KRAKEN)},
+             "Depth": lambda: {reste.split("&")[0][5:]: {"asks": [["101", "2", 5]] * 25, "bids": [["99", "1", 5]] * 25}}}[nom]()
+        return {"error": [], "result": r}
 
     def lire(self, url, corps=None, timeout=10):
+        if "api.kraken.com" in url:
+            return self.kraken(url.rsplit("/", 1)[1])
         self.demandes += 1
         quoi = corps["type"] if corps else "jupiter"
         if quoi in self.muets:
@@ -40,6 +63,18 @@ class Marche:
         return {"outAmount": str(int(q["amount"]) * 2 if q["inputMint"] == B.JLP else int(q["amount"]) // 2), "priceImpactPct": "0", "contextSlot": 7}
 
 
+class Aussitot:
+    """Une équipe qui répond avant de rendre la main : les essais ne dépendent pas de l'ordre des fils."""
+
+    def submit(self, f, *a):
+        r = Future()
+        try:
+            r.set_result(f(*a))
+        except Exception as e:
+            r.set_exception(e)
+        return r
+
+
 class Invente(unittest.TestCase):
     BRUSQUES = krach.BRUSQUES
 
@@ -48,7 +83,12 @@ class Invente(unittest.TestCase):
         self.avant = B.collectes._json, B.DOSSIER
         B.collectes._json, B.DOSSIER, self.brusques, krach.BRUSQUES = self.m.lire, self.d.name, krach.BRUSQUES, self.BRUSQUES
         self.marche = krach.Marche()
-        self.b, self.alertes = B.Boite(self.marche, {"essai": DEBUT}, self.reveils.append), []
+        self.alertes = []
+        self.boite({"essai": DEBUT, "version": B.VERSION})
+
+    def boite(self, etat):
+        self.b = B.Boite(self.marche, json.loads(json.dumps(etat)), self.reveils.append)
+        self.b.equipe_kraken = Aussitot()
 
     def tearDown(self):
         (B.collectes._json, B.DOSSIER), krach.BRUSQUES = self.avant, self.brusques
@@ -81,7 +121,7 @@ class Invente(unittest.TestCase):
         """Le script passe la main : le tour suivant repart de la mémoire écrite."""
         with contextlib.redirect_stdout(io.StringIO()):
             self.b.fermer(self.t)
-        self.b = B.Boite(self.marche, json.loads(json.dumps(self.b.etat())), self.reveils.append)
+        self.boite(self.b.etat())
 
 
 class Effondrement(Invente):
@@ -121,8 +161,8 @@ class Effondrement(Invente):
         self.assertEqual([x["t"] for x in devis[:3]], [premier, premier + 10, premier + 20])
         self.assertEqual(set(devis[0]["devis"]), set(SOLANA[:5]) | {"SOL", "USDC"})
         self.assertEqual(devis[0]["devis"]["JUP"], {"donne": 250 * 10 ** 6, "recu": 500 * 10 ** 6, "impact": "0", "bloc": 7})   # 1 000 $ de JLP à 4 $
-        memoire = json.loads(json.dumps(self.b.etat()))                      # deux jours après, sur une autre machine
-        self.b = B.Boite(self.marche, memoire, self.reveils.append)
+        memoire = self.b.etat()                                              # deux jours après, sur une autre machine
+        self.boite(memoire)
         self.assertEqual(memoire["retours"][0]["quand"], second + 48 * 3600)
         self.t = second + 48 * 3600 - 10
         self.t -= self.t % 60
@@ -289,7 +329,7 @@ class ChuteBrusque(Invente):
         finally:
             B.time.time = horloge
         self.assertEqual(len([x for n in os.listdir(self.d.name) for x in self.lire(n) if "carnets" in x]), 9)
-        self.b = B.Boite(self.marche, memoire, self.reveils.append)
+        self.boite(memoire)
         self.avancer(4000)
         lignes = self.lire(max(os.listdir(self.d.name), key=len))
         self.assertEqual((lignes[0]["t"], lignes[-1]["t"]), (signal + 700, signal + 4180))
@@ -303,6 +343,93 @@ class ChuteBrusque(Invente):
         self.assertEqual([n[15:] for n in noms], [".jsonl.gz", "_brusque.jsonl.gz"])
         self.assertEqual([len([x for x in self.lire(n) if "carnets" in x]) for n in noms], [121, 71])
         self.assertEqual(sorted(r["nom"][15:] for r in self.b.retours), ["_48h", "_brusque_48h"])
+
+
+class ChezKraken(Invente):
+    BRUSQUES = (99, 99)
+
+    def prises(self, nom=None):
+        return [x for x in self.lire(nom or min(os.listdir(self.d.name), key=len)) if "carnets" in x]
+
+    def test_les_dix_plus_tombees_puis_la_revente(self):
+        self.avancer(1200)
+        self.m.la_bas = {"SEULE": 50., "C29": 60., "FERMEE": 9., "XBT": 9.}                           # C29 n'est pas parmi les trente plus échangées
+        self.tomber(.10)
+        signal = self.t
+        self.avancer(605)
+        lues = self.prises()
+        self.assertEqual({len(x["kraken"]) for x in lues}, {11})
+        self.assertEqual(set(lues[0]["kraken"]), {"etat", "SEULE", *CHEZ_KRAKEN[2:11]})
+        self.assertEqual(lues[0]["kraken"]["etat"][2], "online")
+        demande, ms, acheteurs, vendeurs = lues[-1]["kraken"]["JUP"]
+        self.assertEqual((len(acheteurs), acheteurs[0], vendeurs[0]), (25, ["99", "1"], ["101", "2"]))
+        self.assertTrue(abs(demande - time.time()) < 60 and 0 <= ms < 1000)
+        self.boite(self.b.etat())
+        self.t = signal + 48 * 3600
+        self.avancer(900)
+        retour = self.prises(max(os.listdir(self.d.name), key=len))
+        self.assertEqual((len(retour), set(retour[0]["kraken"])), (11, set(lues[0]["kraken"])))
+
+    def test_chute_brusque_et_relais(self):
+        krach.BRUSQUES = self.brusques
+        self.avancer(900)
+        for c in CRYPTOS:
+            self.m.prix[c] *= .97
+        self.avancer(1200)
+        self.relais()
+        self.avancer(3300)
+        premier, suite = sorted(os.listdir(self.d.name), key=len)
+        a, b = self.prises(premier), self.prises(suite)
+        self.assertEqual(len({x["t"] // 60 for x in a + b}), 71)
+        self.assertEqual({tuple(x["kraken"]) for x in a}, {tuple(x["kraken"]) for x in b})
+        self.assertEqual(len(b[0]["kraken"]), 11)
+
+    def test_panne_de_kraken_pendant_la_chute(self):
+        self.avancer(900)
+        self.m.erreurs = dict.fromkeys(["Ticker", "Depth"], "EService:Unavailable")
+        self.m.etat = "maintenance"
+        self.tomber(.10)
+        self.avancer(605)
+        lues = self.prises()
+        self.assertEqual(len(lues), 121)
+        self.assertEqual({len(x["kraken"]) for x in lues}, {11})             # choisies d'après Hyperliquid
+        self.assertEqual(set(lues[0]["kraken"]) - {"etat"}, set(CHEZ_KRAKEN[2:12]))
+        k = self.b.kraken
+        k.noms = dict.fromkeys(k.noms, "") | {"PEPE": ""}
+        k.volumes["PEPE"] = 9e9
+        self.assertEqual(list(k.plus_tombees({"DOGE": -.5, "kPEPE": -.4, "C3": -.3}))[:3], ["XDG", "PEPE", "C3"])      # d'autres noms chez Hyperliquid
+        self.assertEqual((lues[5]["kraken"]["etat"][2:], lues[5]["kraken"]["JUP"][2:]), (["maintenance"], ["EService:Unavailable"]))
+        self.assertTrue(all(isinstance(c, list) for x in lues for c in x["carnets"].values()))
+        self.assertEqual(self.reveils, [])                                   # en pleine chute, c'est ce qu'on veut savoir : personne n'est réveillé
+
+        def coupe():
+            raise urllib.error.HTTPError("", 520, "Web server is returning an unknown error", {}, None)
+        self.m.erreurs = {"SystemStatus": coupe}
+        self.assertEqual(kraken.etat()[2:], ["HTTP Error 520: Web server is returning an unknown error"])
+
+    def test_kraken_trop_lent_ne_retarde_personne(self):
+        self.avancer(900)
+        libre = threading.Event()
+        self.m.erreurs = {"Depth": lambda: libre.wait(20) and {}["fin"]}
+        self.b.equipe_kraken = B.ThreadPoolExecutor(36)
+        self.tomber(.10)
+        debut = time.time()
+        self.avancer(40)
+        p, = self.b.prises
+        self.assertTrue(time.time() - debut < 2 and len([x for x in p.lignes if "carnets" in x]) == 8)
+        self.assertIsNone(p.lignes[-1]["kraken"].get("JUP"))
+        libre.set()
+        B.wait(p.en_vol, timeout=5)
+        self.assertTrue(p.lignes[-1]["kraken"]["JUP"][2])                    # arrivée plus tard, la réponse est rangée à sa place
+
+    def test_repetition_a_chaque_version_et_kraken_muet(self):
+        self.boite({"essai": DEBUT, "version": B.VERSION - 1})
+        self.avancer(13 * 60)
+        self.assertEqual(sorted(os.listdir(self.d.name)), ["essai.jsonl.gz", "essai_48h.jsonl.gz"])
+        self.assertEqual((self.reveils, self.b.etat()["version"]), ([], B.VERSION))
+        self.b.essai, self.m.erreurs = 0, {"Depth": "EGeneral:Too many requests"}
+        self.avancer(6 * 60)
+        self.assertTrue(self.reveils and all("kraken.py" in r for r in self.reveils))
 
 
 if __name__ == "__main__":
