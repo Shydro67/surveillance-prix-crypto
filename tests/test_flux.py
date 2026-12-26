@@ -130,14 +130,16 @@ class Flux(unittest.TestCase):
             c._parole.update(attente=[], lus={})
 
     def test_prix_obtenus(self):
-        d = [{"universe": [{"name": "A"}, {"name": "B"}, {"name": "C"}]},
+        d = [{"universe": [{"name": n} for n in "ABCDE"]},
              [{"midPx": "10", "impactPxs": ["9.9", "10.2"], "dayNtlVlm": "2e6"}, {"midPx": None, "impactPxs": None, "dayNtlVlm": "9e9"},
-              {"midPx": "1", "impactPxs": ["0.9", "1.1"], "dayNtlVlm": "5"}]]
+              {"midPx": "1", "impactPxs": ["0.9", "1.1"], "dayNtlVlm": "5"}, {"midPx": "2", "impactPxs": ["1.9", "2.1"], "dayNtlVlm": "2e5"},
+              {"midPx": "3", "impactPxs": ["2.9", "3.1"], "dayNtlVlm": "2e4"}]]
+        gros, moyen, petit = {"A": [10.0, 9.9, 10.2]}, {"D": [2.0, 1.9, 2.1]}, {"E": [3.0, 2.9, 3.1]}
         avant, c.lire = c.lire, lambda *a, **k: d
         try:
-            self.assertEqual(c.prix1m(), [{"g": "prix1m", "x": {"A": [10.0, 9.9, 10.2]}}])
-            self.assertEqual(c.prix1m(True)[0]["v"], {"A": 2000000, "C": 5})
-            self.assertEqual(c.prix1m(place="xyz")[0]["g"], "prix1m_xyz")
+            self.assertEqual(c.prix1m(), [{"g": "prix1m", "x": gros}, {"g": "prix1m_petits", "x": moyen}])
+            self.assertEqual([l.get("v") for l in c.prix1m(True)], [{"A": 2000000, "C": 5, "D": 200000, "E": 20000}, None])
+            self.assertEqual(c.prix1m(place="xyz"), [{"g": "prix1m_xyz", "x": {**gros, **moyen, **petit}}])
         finally:
             c.lire = avant
 

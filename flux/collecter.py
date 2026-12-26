@@ -18,8 +18,9 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | parole | 1 min | Hyperliquid : pour chaque ordre étalé neuf, part de ses anciennes annonces que le même compte a vraiment exécutée |
 | cow | 1 min | CoW Swap (Ethereum) : ordres étalés d'un seul jeton contre dollars, ETH ou BTC, qui viennent d'être annoncés (`x`) ou annulés (`fin`) |
 | petit | à chaque gros achat | CoW Swap : ce que rendrait un achat de 1 000 $ fait 5 minutes après l'annonce d'un achat étalé d'au moins 20 000 $, puis revendu à la fin prévue |
-| prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure |
-| prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid |
+| prix1m | 1 min | Hyperliquid : par contrat, milieu du carnet et prix obtenu pour environ 6 000 $ à la vente et à l'achat ; `v`, volume en $ sur 24 h, deux fois par heure. Contrats à plus de 1 000 000 $ par jour |
+| prix1m_petits | 1 min | Même relevé, contrats de 200 000 à 1 000 000 $ par jour (depuis le 26/12/2026) ; leur volume est dans le `v` de prix1m |
+| prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid, à plus de 10 000 $ par jour (1 000 000 $ avant le 26/12/2026) |
 | prix500 | 1 min | Hyperliquid : contrats qui ont un ordre étalé en cours ou fini depuis moins d'une heure ; milieu du carnet et prix obtenu pour 500 $ à la vente et à l'achat |
 | updown | 2 par min | Polymarket : ce que coûte la hausse ou la baisse de 7 cryptos sur les marchés de 5 et 15 minutes en cours, à la seconde 10 et à la seconde 20 |
 | pots | 1 min | Solana : comptes bruts des paris sportifs partagés, quand ils ont changé (`n` : comptes lus, `x` : adresse, contenu) ; rien avant l'ouverture. Voir pots.py |
@@ -378,13 +379,20 @@ def parole(attendre=12, au_plus=20):
     return [{"g": "parole", "x": x}] if x else []
 
 
+# Volume sur 24 h, en dollars, à partir duquel un contrat est relevé. Celui de « prix1m » ne doit pas bouger : des essais scellés lisent
+# cette ligne, et d'autres contrats changeraient leurs paris. Sur « xyz », le volume s'effondre le week-end, quand ces prix servent le plus
+# (78 contrats à plus d'un million le mercredi 23/12/2026, 33 le samedi) : seuil bas, pour qu'aucun ne disparaisse du samedi au lundi.
+VOLUME, VOLUME_PETITS, VOLUME_XYZ = 1e6, 2e5, 1e4
+
+
 def prix1m(avec_volume=False, place=""):
     meta, ctx = lire(HL, {"type": "metaAndAssetCtxs", "dex": place})
-    bons = [(u["name"], c) for u, c in zip(meta["universe"], ctx) if c.get("midPx") and c.get("impactPxs")]
-    r = {"g": "prix1m" + ("_" + place if place else ""), "x": {n: [float(c["midPx"]), *map(float, c["impactPxs"])] for n, c in bons if float(c["dayNtlVlm"]) >= 1e6}}
+    bons = [(u["name"], c, float(c["dayNtlVlm"])) for u, c in zip(meta["universe"], ctx) if c.get("midPx") and c.get("impactPxs")]
+    genres = [("prix1m_" + place, VOLUME_XYZ, math.inf)] if place else [("prix1m", VOLUME, math.inf), ("prix1m_petits", VOLUME_PETITS, VOLUME)]
+    r = [{"g": g, "x": {n: [float(c["midPx"]), *map(float, c["impactPxs"])] for n, c, v in bons if bas <= v < haut}} for g, bas, haut in genres]
     if avec_volume:
-        r["v"] = {n: round(float(c["dayNtlVlm"])) for n, c in bons}
-    return [r]
+        r[0]["v"] = {n: round(v) for n, _, v in bons}
+    return r
 
 
 def prix_obtenu(cote, dollars):
