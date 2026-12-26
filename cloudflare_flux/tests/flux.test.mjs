@@ -107,3 +107,13 @@ test("profondeur inconnue quand le carnet est trop court ; adresses relues sans 
   assert.deepEqual(profondeur([["100", "1"]], [["101", "1"], ["104", "1"]]), { achat: 100, vente: 101, d_achat: [0, null, null, null], d_vente: [0, 101, 101, 101] });
   assert.deepEqual([adresses(COMPTES).length, adresses(COMPTES)[1]], [100, "0x" + "01".repeat(20)]);
 });
+
+test("passage depuis l'ancienne mémoire : les heures déjà enregistrées ne repartent pas", async () => {
+  const m = new Monde();
+  for (const h of ["08", "09"]) {
+    m.sql.exec("INSERT INTO lignes (heure, texte) VALUES (?, ?)", `2026-12-23/${h}`, "{}\n");
+    m.sql.exec("INSERT INTO memoire VALUES (?, '1')", `publiee 2026-12-23/${h}`);
+  }
+  await m.avancer(75);
+  assert.deepEqual(Object.keys(m.fichiers), ["2026-12-23/10.jsonl.gz"]);
+});

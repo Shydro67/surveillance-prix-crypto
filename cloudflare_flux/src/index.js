@@ -31,7 +31,11 @@ export class Flux extends DurableObject {
   }
   lire() {
     const l = this.sql.exec("SELECT valeur FROM memoire WHERE cle = 'etat'").toArray()[0];
-    return l ? JSON.parse(l.valeur) : { minute: 0, publiee: null, vues: {}, tour: null };
+    const etat = l ? JSON.parse(l.valeur) : { minute: 0, vues: {}, tour: null };
+    if (!etat.publiee) {                                       // avant le 26/12/2026, une ligne « publiee AAAA-MM-JJ/HH » par heure
+      etat.publiee = this.sql.exec("SELECT max(cle) AS c FROM memoire WHERE cle LIKE 'publiee %'").toArray()[0]?.c?.slice(8) ?? "0";
+    }
+    return etat;
   }
   ecrire(etat) { this.sql.exec("INSERT INTO memoire VALUES ('etat', ?) ON CONFLICT (cle) DO UPDATE SET valeur = excluded.valeur", JSON.stringify(etat)); }
 
@@ -50,23 +54,23 @@ export class Flux extends DurableObject {
       const parHeure = Map.groupBy(lignes, (l) => heureDe(l.t));
       for (const [h, ls] of parHeure) this.sql.exec("INSERT INTO lignes (heure, texte) VALUES (?, ?)", h, ls.map((l) => JSON.stringify(l) + "\n").join(""));
       this.ecrire(etat);
-      if (this.aPublier(t) && Date.now() + 8000 < suivante) await this.ctx.storage.setAlarm(Date.now() + 2000);
+      if (this.aPublier(t, etat) && Date.now() + 8000 < suivante) await this.ctx.storage.setAlarm(Date.now() + 2000);
       return;
     }
-    const heure = this.aPublier(t);
+    const heure = this.aPublier(t, etat);
     if (!heure) return;
     try {
       await this.publier(heure);
-      this.sql.exec("INSERT INTO memoire VALUES (?, '1') ON CONFLICT (cle) DO NOTHING", `publiee ${heure}`);
-      const limite = heureDe(t - GARDE_H * 3600);
-      this.sql.exec("DELETE FROM lignes WHERE heure < ?", limite);
-      this.sql.exec("DELETE FROM memoire WHERE cle LIKE 'publiee %' AND cle < ?", `publiee ${limite}`);
+      etat.publiee = heure;
+      this.ecrire(etat);
+      this.sql.exec("DELETE FROM lignes WHERE heure < ?", heureDe(t - GARDE_H * 3600));
     } catch (e) { console.log(`Enregistrement de ${heure} : ${e.message}`); }        // nouvel essai à la minute suivante
   }
 
-  /** Première heure finie et pas encore enregistrée (les lignes tardives ont deux minutes pour arriver). */
-  aPublier(t) {
-    return this.sql.exec(`SELECT min(heure) AS h FROM lignes WHERE heure < ? AND 'publiee ' || heure NOT IN (SELECT cle FROM memoire)`, heureDe(t - 120)).toArray()[0]?.h;
+  /** Première heure finie et pas encore enregistrée (les lignes tardives ont deux minutes pour arriver).
+   *  Appelée chaque minute : elle ne doit lire qu'une ligne (offre gratuite : 5 millions de lignes lues par jour pour tout le compte). */
+  aPublier(t, etat) {
+    return this.sql.exec("SELECT heure AS h FROM lignes WHERE heure > ? AND heure < ? ORDER BY heure LIMIT 1", etat.publiee, heureDe(t - 120)).toArray()[0]?.h;
   }
 
   async minute(t, etat) {
