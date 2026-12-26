@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["*.py", "contexte_alertes.json", ".github/workflows/**"]
+    paths: ["*.py", "contexte_alertes.json", ".github/workflows/surveiller.yml"]   # pas les autres : ils relançaient la surveillance
 
 concurrency:
   group: surveillance
