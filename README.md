@@ -40,7 +40,8 @@ cas semblables depuis 2022.
 
 ## Flux continu (`flux/`, depuis le 23/12/2026)
 
-`flux/collecter.py` relève sans arrêt ce qu'on ne peut pas retrouver après coup : carnets d'ordres de huit places, options,
+`flux/collecter.py` relève sans arrêt ce qu'on ne peut pas retrouver après coup : carnets d'ordres de huit places chaque minute, et de treize
+places plus en profondeur (jusqu'à 5 % du prix) toutes les 5 minutes pour BTC et ETH, options,
 positions liquidées, ordres étalés annoncés (Hyperliquid et CoW Swap), positions additionnées des gros comptes Hyperliquid, avis de StockTwits. Il tourne par `flux.yml` et enregistre
 toutes les 30 minutes dans la branche `donnees-flux` (un fichier `.jsonl.gz` par heure UTC), jamais dans `main`. Format en tête du script.
 

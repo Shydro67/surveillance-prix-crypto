@@ -7,6 +7,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | g | Rythme | Contenu |
 | --- | --- | --- |
 | carnet | 1 min | BTC, ETH, SOL sur 8 places : meilleurs prix, dollars à l'achat et à la vente à 0,1 / 0,5 / 1 / 2 % du milieu |
+| carnet_large | 5 min | BTC et ETH sur 13 places : meilleurs prix, dollars à l'achat et à la vente à 1 / 2 / 3 / 5 % du milieu, une minute avant chaque multiple de 5 |
 | contrats | 5 min | Hyperliquid : prix, financement, encours, prime des 40 contrats les plus échangés |
 | liquidations | 1 min | OKX : positions forcées de BTC, ETH, SOL, chacune une seule fois |
 | options | 15 min | Deribit : volatilité attendue selon le prix d'exercice et l'échéance, encours et volumes vente / achat |
@@ -76,14 +77,14 @@ def lire(url, corps=None, delai=12):
 
 # --- carnets -------------------------------------------------------------------------------------------------------
 
-def profondeur(achats, ventes):
+def profondeur(achats, ventes, seuils=SEUILS):
     """Résumé d'un carnet. achats, ventes : [(prix, quantité), ...] dans n'importe quel ordre."""
     achats = sorted(((float(p), float(q)) for p, q in achats), reverse=True)
     ventes = sorted((float(p), float(q)) for p, q in ventes)
     b, a = achats[0][0], ventes[0][0]
     m = (a + b) / 2
     da, dv = [], []
-    for s in SEUILS:
+    for s in seuils:
         da.append(round(sum(p * q for p, q in achats if p >= m * (1 - s))) if achats[-1][0] <= m * (1 - s) else None)
         dv.append(round(sum(p * q for p, q in ventes if p <= m * (1 + s))) if ventes[-1][0] >= m * (1 + s) else None)
     return {"achat": b, "vente": a, "d_achat": da, "d_vente": dv}
@@ -143,6 +144,78 @@ PLACES = {"binance": _binance, "coinbase": _coinbase, "kraken": _kraken, "bitsta
 def carnet(place, actif):
     achats, ventes = PLACES[place](actif)
     return [dict(g="carnet", p=place, a=actif, **profondeur(achats, ventes))]
+
+
+# --- carnets larges ------------------------------------------------------------------------------------------------
+# Le déséquilibre du carnet de Binance à 2 et 5 % du prix annonce un peu l'heure suivante du bitcoin, mais Binance ne le publie que le
+# lendemain. Ces 13 carnets, lisibles tout de suite et sans clé, diront lesquels peuvent le remplacer.
+
+LARGES = (0.01, 0.02, 0.03, 0.05)
+
+
+def _jetons_par_contrat(cotes, valeur):
+    return tuple([(x[0], float(x[1]) * valeur) for x in c] for c in cotes)
+
+
+def _gate_contrat(a):
+    # 300 niveaux de 10 dollars (1 pour l'ETH) : au moins 6 % de chaque côté
+    d = lire(f"https://api.gateio.ws/api/v4/futures/usdt/order_book?contract={a}_USDT&interval={10 if a == 'BTC' else 1}&limit=300")
+    return _jetons_par_contrat([[(x["p"], x["s"]) for x in d[c]] for c in ("bids", "asks")], {"BTC": 0.0001, "ETH": 0.01}[a])
+
+
+def _kraken_contrat(a):
+    d = lire(f"{KRAKEN}orderbook?symbol=PF_{'XBT' if a == 'BTC' else a}USD")["orderBook"]
+    return d["bids"], d["asks"]
+
+
+def _hyperliquid_large(a):
+    # prix arrondis à 3 chiffres : 20 niveaux couvrent environ 4 %
+    return tuple([(x["px"], x["sz"]) for x in c] for c in lire(HL, {"type": "l2Book", "coin": a, "nSigFigs": 3})["levels"])
+
+
+def _deribit_contrat(a):
+    d = lire(f"https://www.deribit.com/api/v2/public/get_order_book?instrument_name={a}-PERPETUAL&depth=10000")["result"]
+    return tuple([(p, dollars / p) for p, dollars in d[c]] for c in ("bids", "asks"))
+
+
+def _kucoin_contrat(a):
+    d = lire(f"https://api-futures.kucoin.com/api/v1/level2/snapshot?symbol={'XBT' if a == 'BTC' else a}USDTM")["data"]
+    return _jetons_par_contrat([d["bids"], d["asks"]], {"BTC": 0.001, "ETH": 0.01}[a])
+
+
+def _dydx(a):
+    d = lire(f"https://indexer.dydx.trade/v4/orderbooks/perpetualMarket/{a}-USD")
+    return tuple([(x["price"], x["size"]) for x in d[c]] for c in ("bids", "asks"))
+
+
+def _bitfinex(a):
+    d = lire(f"https://api-pub.bitfinex.com/v2/book/t{a}USD/P2?len=250")     # [prix, nombre d'ordres, quantité], négative à la vente
+    return [(p, q) for p, _, q in d if q > 0], [(p, -q) for p, _, q in d if q < 0]
+
+
+def _bitget_contrat(a):
+    d = lire(f"https://api.bitget.com/api/v2/mix/market/merge-depth?productType=usdt-futures&symbol={a}USDT&precision=scale3&limit=max")["data"]
+    return d["bids"], d["asks"]
+
+
+def _mexc_contrat(a):
+    d = lire(f"https://contract.mexc.com/api/v1/contract/depth/{a}_USDT?limit=2000")["data"]
+    return _jetons_par_contrat([d["bids"], d["asks"]], {"BTC": 0.0001, "ETH": 0.01}[a])
+
+
+def _okx_contrat_large(a):
+    d = lire(f"https://www.okx.com/api/v5/market/books-full?instId={a}-USDT-SWAP&sz=5000")["data"][0]
+    return _jetons_par_contrat([d["bids"], d["asks"]], {"BTC": 0.01, "ETH": 0.1}[a])
+
+
+PLACES_LARGES = {"gate_contrat": _gate_contrat, "kraken_contrat": _kraken_contrat, "hyperliquid": _hyperliquid_large, "deribit": _deribit_contrat,
+                 "kucoin_contrat": _kucoin_contrat, "dydx": _dydx, "bitfinex": _bitfinex, "bitget_contrat": _bitget_contrat, "mexc_contrat": _mexc_contrat,
+                 "okx_contrat": _okx_contrat_large, "coinbase": _coinbase, "bitstamp": _bitstamp, "binance": _binance}
+
+
+def carnet_large(place, actif):
+    achats, ventes = PLACES_LARGES[place](actif)
+    return [dict(g="carnet_large", p=place, a=actif, **profondeur(achats, ventes, LARGES))]
 
 
 # --- contrats, liquidations, options -------------------------------------------------------------------------------
@@ -633,6 +706,8 @@ def taches(minute):
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
     l += [("etales", etales, ()), ("parole", parole, ()), ("cow", cow, ()), ("petits", petits, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz")),
           ("updown", updown, ()), ("pots", pots.pots_et_cotes, (minute,))]
+    if minute % 5 == 4:                        # juste avant l'heure pile
+        l += [(f"carnet_large {p} {a}", carnet_large, (p, a)) for p in PLACES_LARGES for a in ("BTC", "ETH")]
     if minute % 5 == 0:
         l += [("contrats", contrats, ())]
         l += [(f"avis {a}", avis, (a,)) for a in ACTIFS]
