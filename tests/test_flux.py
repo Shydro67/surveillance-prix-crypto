@@ -328,10 +328,14 @@ class Pots(unittest.TestCase):
         lus = {"proche": self.compte(t + 600, 1), "loin": self.compte(t + 90000, 1)}
         with mock.patch.object(c.pots, "comptes", lambda: dict(lus)), mock.patch.object(c.pots.time, "time", lambda: t):
             self.assertEqual([a for a, _ in c.pots.pots(1)[0]["x"]], ["proche"])
-            self.assertEqual(c.pots.pots(2), [])
+            self.assertEqual(c.pots.pots(2), [{"g": "pots", "n": 2, "x": []}])
             lus["proche"] = self.compte(t + 600, 2)
             self.assertEqual(c.pots.pots(3)[0]["x"], [["proche", lus["proche"]]])
             self.assertEqual([a for a, _ in c.pots.pots(15)[0]["x"]], ["loin"])
+
+    def test_une_panne_des_cotes_garde_les_pots(self):
+        with mock.patch.object(c.pots, "pots", return_value=[{"g": "pots"}]), mock.patch.object(c.pots, "cotes", side_effect=OSError("x")):
+            self.assertEqual([l["g"] for l in c.pots.pots_et_cotes(5)], ["pots", "panne"])
 
     def test_cotes_pres_d_une_fermeture_seulement(self):
         t = 1_800_000_000
@@ -343,7 +347,7 @@ class Pots(unittest.TestCase):
             c.pots._etat["fermetures"] = {"m": t + 600}
             self.assertEqual(c.pots.cotes(6), [])
             self.assertEqual(l.call_count, 0)
-            self.assertEqual(c.pots.cotes(5)[0]["x"][0], ["A vs. B", "x", [["A", .4, .41]]])
+            self.assertEqual(c.pots.cotes(5)[0]["x"][0], ["A vs. B", "x", [["A", .4, .41]], c.pots.SERIES[0]])
 
 
 if __name__ == "__main__":

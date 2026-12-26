@@ -21,8 +21,8 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid |
 | prix500 | 1 min | Hyperliquid : contrats qui ont un ordre étalé en cours ou fini depuis moins d'une heure ; milieu du carnet et prix obtenu pour 500 $ à la vente et à l'achat |
 | updown | 2 par min | Polymarket : ce que coûte la hausse ou la baisse de 7 cryptos sur les marchés de 5 et 15 minutes en cours, à la seconde 10 et à la seconde 20 |
-| pots | 1 min | Solana : comptes bruts des paris sportifs partagés, quand ils ont changé (`x` : adresse, contenu) ; rien avant l'ouverture. Voir pots.py |
-| cotes_foot | 5 min, puis 1 | Polymarket : prix d'achat et de vente des matchs dont un pot va fermer (`x` : match, début, [issue, achat, vente]) |
+| pots | 1 min | Solana : comptes bruts des paris sportifs partagés, quand ils ont changé (`n` : comptes lus, `x` : adresse, contenu) ; rien avant l'ouverture. Voir pots.py |
+| cotes_foot | 5 min, puis 1 | Polymarket : prix d'achat et de vente des matchs dont un pot va fermer (`x` : match, début, [issue, achat, vente], championnat) |
 | prix_kraken | 30 min | Kraken Futures : par contrat, milieu du carnet et prix obtenu pour 5 000 $ à la vente et à l'achat (null si le carnet est trop court) |
 
 etales : une ligne de `x` = [heure de l'annonce en ms, contrat, sens (1 achat, -1 vente), taille en jetons, durée prévue en minutes,
