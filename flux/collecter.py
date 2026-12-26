@@ -24,6 +24,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid, à plus de 10 000 $ par jour (1 000 000 $ avant le 26/12/2026) |
 | prix500 | 1 min | Hyperliquid : contrats qui ont un ordre étalé en cours, ou fini ou arrêté depuis moins d'une heure (jusqu'au 26/12/2026 au soir : en cours seulement) ; milieu du carnet et prix obtenu pour 500 $ à la vente et à l'achat |
 | prix500_lighter | 1 min | Les mêmes contrats et les mêmes 500 $ chez Lighter, qui ne prend aucuns frais ; même unité que chez Hyperliquid (kPEPE : mille jetons) |
+| cout_lighter | 1 h | Lighter, à minute fixe : milieu du carnet, puis prix obtenu en vendant et en achetant 1 000 $, puis 10 000 $ (null si le carnet est trop court). BTC, ETH, SOL à la minute 1 ; BTC et 19 actions de la minute 15 à la minute 19. Depuis le 26/12/2026 |
 | updown | 2 par min | Polymarket : ce que coûte la hausse ou la baisse de 7 cryptos sur les marchés de 5 et 15 minutes en cours, à la seconde 10 et à la seconde 20 |
 | pots | 1 min | Solana : comptes bruts des paris sportifs partagés, quand ils ont changé (`n` : comptes lus, `x` : adresse, contenu) ; rien avant l'ouverture. Voir pots.py |
 | cotes_foot | 5 min, puis 1 | Polymarket : prix d'achat et de vente des matchs dont un pot va fermer (`x` : match, début, [issue, achat, vente], championnat) |
@@ -487,14 +488,16 @@ CARNETS_LIGHTER = 45                          # par minute, au plus : Lighter ac
 _lighter = {"heure": 0, "marches": {}}        # sigle -> numéro du marché, relu toutes les heures
 
 
-def carnet500(numero):
-    """[milieu, prix obtenu en vendant 500 $, prix payé en achetant 500 $] chez Lighter ; None si un côté est vide ou illisible."""
+def carnet500(numero, montants=(500,)):
+    """[milieu, prix obtenu en vendant 500 $, prix payé en achetant 500 $] chez Lighter, et de même pour chaque montant ; None si un côté est vide ou illisible."""
     try:
         d = lire(f"{LIGHTER}orderBookOrders?market_id={numero}&limit=100", delai=5)
         achats, ventes = ([(float(o["price"]), float(o["remaining_base_amount"])) for o in d[cote]] for cote in ("bids", "asks"))
     except Exception:
         return None
-    return [float(f"{(achats[0][0] + ventes[0][0]) / 2:.6g}"), prix_obtenu(achats, 500), prix_obtenu(ventes, 500)] if achats and ventes else None
+    if not achats or not ventes:
+        return None
+    return [float(f"{(achats[0][0] + ventes[0][0]) / 2:.6g}"), *(prix_obtenu(cote, d) for d in montants for cote in (achats, ventes))]
 
 
 def marche_lighter(coin):
@@ -517,6 +520,18 @@ def prix500_lighter():
     if communs and not x:
         raise ValueError("aucun carnet lu")
     return [{"g": "prix500_lighter", "x": x}] if x else []
+
+
+COUT_LIGHTER = {1: ("BTC", "ETH", "SOL"), 15: ("BTC", "AAPL", "AMD", "AMZN"), 16: ("COIN", "CRCL", "DRAM", "GOOGL"), 17: ("HOOD", "INTC", "META", "MSFT"),
+                18: ("MU", "NBIS", "NVDA", "QQQ"), 19: ("SKHY", "SPCX", "SPY", "TSLA")}      # quatre par minute : avec CARNETS_LIGHTER et officiel.py, moins de 60
+
+
+def cout_lighter(coins):
+    """Ce que coûterait un ordre à heure fixe. Les échanges publics de Lighter ne le disent pas : on n'y voit que les prix qui ont plu à quelqu'un."""
+    x = {c: p for c in coins if (n := marche_lighter(c)) is not None and (p := carnet500(n, (1000, 10000)))}
+    if not x:
+        raise ValueError("aucun carnet lu")
+    return [{"g": "cout_lighter", "x": x}]
 
 
 UPDOWN = ("BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "HYPE")
@@ -820,6 +835,8 @@ def taches(minute):
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
     l += [("etales", etales, ()), ("parole", parole, ()), ("cow", cow, ()), ("petits", petits, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz")),
           ("updown", updown, ()), ("pots", pots.pots_et_cotes, (minute,))]
+    if minute in COUT_LIGHTER:
+        l += [("prix cout_lighter", cout_lighter, (COUT_LIGHTER[minute],))]
     if minute % 5 == 4:                        # juste avant l'heure pile
         l += [(f"carnet_large {p} {a}", carnet_large, (p, a)) for p in PLACES_LARGES for a in ("BTC", "ETH")]
     if minute % 5 == 0:
