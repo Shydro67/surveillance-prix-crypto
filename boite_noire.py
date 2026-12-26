@@ -10,7 +10,8 @@ seules les cinq dernières minutes sont gardées en mémoire. Dès que la baisse
     des SOL et contre des dollars.
 
 Aux mêmes instants, Kraken (`kraken.py`) : l'état déclaré par la bourse et le carnet des dix cryptos les plus tombées, avec le temps de réponse et les erreurs.
-Personne ne l'attend : lente ou en panne, elle ne retarde pas les autres lectures.
+Toutes les 15 secondes, le prix de toutes ces cryptos sur huit autres bourses (`autres.py`) : sont-elles encore d'accord ? Personne ne les attend : lentes ou en
+panne, elles ne retardent pas les autres lectures.
 
 Quarante-huit heures après, une fois par minute pendant dix minutes : les mêmes carnets, et les devis dans l'autre sens pour les quantités reçues une minute après
 le signal. Chaque semaine, et à chaque nouvelle version d'ici (`VERSION`), une répétition d'une minute en marché calme (`essai.jsonl.gz`) vérifie que tout
@@ -25,7 +26,8 @@ donnees/krach/<date>_<heure UTC>.jsonl.gz (`…_brusque` pour une chute brusque)
   {"t": instant, "commun": baisse commune en %, "prix": {crypto: milieu},
    "carnets": {crypto: [heure de la bourse en ms, [[prix, taille], …] des acheteurs, [[prix, taille], …] des vendeurs]},
    "devis": {jeton: {"donne": quantité vendue, "recu": quantité achetée, "impact": …, "bloc": …}},                       quantités dans la plus petite unité
-   "kraken": {"etat": […], crypto: […]}}                                                    voir kraken.py ; null : pas encore de réponse à la fin de la prise
+   "kraken": {"etat": […], crypto: […]},                                                    voir kraken.py ; null : pas encore de réponse à la fin de la prise
+   "autres": [{"t": …, "s": …, "muettes": […], "prix": {crypto: {bourse: prix}}}]}                                       voir autres.py ; [null] de même
 Données publiques de marché uniquement. Une panne d'ici n'arrête ni le relevé ni les alertes.
 """
 import gzip
@@ -37,14 +39,15 @@ import urllib.parse
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait
 
+import autres
 import collectes
 import krach
 import kraken
 
-VERSION = 2                             # à augmenter quand l'enregistrement change : il est alors répété tout de suite
+VERSION = 3                             # à augmenter quand l'enregistrement change : il est alors répété tout de suite
 DOSSIER = os.path.join(collectes.ICI, "donnees", "krach")
 HL = "https://api.hyperliquid.xyz/info"
-PAS_S, DEVIS_S, DUREE_S, ACHAT_S = 5, 10, 600, 60                         # effondrement ; dernière valeur : secondes entre le signal et l'achat
+PAS_S, DEVIS_S, AUTRES_S, DUREE_S, ACHAT_S = 5, 10, 15, 600, 60           # effondrement ; dernière valeur : secondes entre le signal et l'achat
 LENT_S, DUREE_LENTE_S, ACHAT_LENT_S = 60, 70 * 60, 600                    # chute brusque, et revente
 RETOUR_APRES_S = 48 * 3600
 AVANT = 60                              # lectures gardées d'avance : cinq minutes
@@ -95,7 +98,7 @@ class Prise:
         self.nom, self.pas, self.fin, self.cryptos, self.echanges = nom, pas, fin, list(cryptos), echanges or {}
         self.kraken, self.en_vol = dict(kraken or {}), []          # {crypto: paire}, et lectures de Kraken lancées
         self.signal, self.achat = signal, achat                    # instant du signal, si une revente est à prévoir ; secondes entre lui et l'achat
-        self.lignes, self.prochaine, self.prochain_devis = [], 0, 0
+        self.lignes, self.prochaine, self.prochain_devis, self.prochaines_autres = [], 0, 0, 0
         self.attendus = self.obtenus = 0
 
     def lire(self, t, ligne, equipe, equipe_kraken):
@@ -106,6 +109,9 @@ class Prise:
             travaux.update({("devis", j): equipe.submit(_devis, *e) for j, e in self.echanges.items()})
         lu = {"carnets": {}, "devis": {}, "kraken": dict.fromkeys(["etat", *self.kraken])}
         self.en_vol = [x for x in self.en_vol if not x.done()] + [equipe_kraken.submit(self._lire_kraken, lu["kraken"], c) for c in lu["kraken"]]
+        if t >= self.prochaines_autres:
+            self.prochaines_autres, lu["autres"] = t + max(self.pas, AUTRES_S) - .5, [None]
+            self.en_vol.append(equipe_kraken.submit(self._lire_autres, lu["autres"]))
         for (quoi, nom), travail in travaux.items():
             self.attendus += 1
             try:
@@ -117,6 +123,9 @@ class Prise:
 
     def _lire_kraken(self, ou, crypto):
         ou[crypto] = kraken.etat() if crypto == "etat" else kraken.carnet(self.kraken[crypto])
+
+    def _lire_autres(self, ou):
+        ou[0] = autres.lire([*self.cryptos, *(kraken.AILLEURS.get(c, c) for c in list(self.kraken))])
 
     def ecrire(self):
         wait(self.en_vol, timeout=DELAI)
@@ -252,9 +261,13 @@ class Boite(threading.Thread):
         print(f"Boîte noire : {p.nom} écrit, {p.obtenus} réponses sur {p.attendus}.", flush=True)
         if p.obtenus < .8 * p.attendus or not p.attendus and not coupee or revente and not self.retours[-1]["recus"]:
             self.prevenir(f"Boîte noire des effondrements (boite_noire.py) : {p.obtenus} réponses seulement sur {p.attendus} pour {p.nom}.")
-        chez_kraken = [kraken.bonne(v) for x in p.lignes for v in x.get("kraken", {}).values()]
-        if essai and (sum(chez_kraken) < .8 * len(chez_kraken) or len(p.kraken) < kraken.ACHETEES):      # en pleine chute, ces pannes sont ce qu'on veut savoir
-            self.prevenir(f"Boîte noire des effondrements (kraken.py) : {sum(chez_kraken)} réponses de Kraken sur {len(chez_kraken)} pour {p.nom}.")
+        if essai:                                                               # en pleine chute, ces pannes sont ce qu'on veut savoir
+            chez_kraken = [kraken.bonne(v) for x in p.lignes for v in x.get("kraken", {}).values()]
+            if sum(chez_kraken) < .8 * len(chez_kraken) or len(p.kraken) < kraken.ACHETEES:
+                self.prevenir(f"Boîte noire des effondrements (kraken.py) : {sum(chez_kraken)} réponses de Kraken sur {len(chez_kraken)} pour {p.nom}.")
+            ailleurs = [x["autres"][0] for x in p.lignes if "autres" in x]
+            if any(a is None or len(a["muettes"]) > 2 for a in ailleurs):
+                self.prevenir(f"Boîte noire des effondrements (autres.py) : bourses muettes pour {p.nom} : {[a and a['muettes'] for a in ailleurs]}.")
 
     def fermer(self, t=None):
         """Fin du tour : écrit ce qui est déjà enregistré."""

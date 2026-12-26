@@ -10,8 +10,8 @@ Script sans IA qui tourne sur GitHub Actions, même ordinateur éteint. Données
 3. Note les carnets d'ordres de 24 marchés Hyperliquid et les très fortes baisses sur Kraken (`collectes.py`).
 
 À côté, toutes les 5 secondes, `boite_noire.py` lit le prix de toutes les cryptos de Hyperliquid. Quand tout le marché s'effondre, elle enregistre pendant dix minutes
-ce qu'on pouvait vraiment acheter, là et chez Kraken (`kraken.py` : l'état de la bourse, ses carnets, son temps de réponse, ses erreurs), et de nouveau 48 heures
-après ; une répétition d'une minute chaque semaine vérifie que tout s'écrit.
+ce qu'on pouvait vraiment acheter, là et chez Kraken (`kraken.py` : l'état de la bourse, ses carnets, son temps de réponse, ses erreurs), le prix des mêmes cryptos
+sur huit autres bourses (`autres.py`), et de nouveau 48 heures après ; une répétition d'une minute chaque semaine vérifie que tout s'écrit.
 
 Quand Kraken et OKX se contredisent de plus de 1 %, Binance départage : une plateforme figée en plein krach ne bloque pas l'alerte.
 Une notification que ntfy refuse est retentée à chaque minute, puis au tour suivant. Une source muette depuis une heure, ou une
@@ -46,7 +46,7 @@ cas semblables depuis 2022.
 | `hip3/AAAA-MM-JJ.csv` | Meilleur achat et vente de 24 marchés Hyperliquid ; `.csv.gz` après 30 jours |
 | `chutes/`, `carnets/` | Paires Kraken en forte baisse : écart, volume, profondeur du carnet |
 | `cotations_kraken.csv` | Chaque crypto ou paire qui apparaît chez Kraken, disparaît ou change d'état, à la minute (depuis le 26/12/2026) |
-| `krach/` | Boîte noire de chaque effondrement : carnets de Hyperliquid et de Kraken toutes les 5 secondes, devis de Jupiter toutes les 10 (depuis le 26/12/2026) ; format en tête de `boite_noire.py`. `*_brusque` : chute brusque, une lecture par minute pendant 70 minutes. `essai*` : répétition de la semaine |
+| `krach/` | Boîte noire de chaque effondrement : carnets de Hyperliquid et de Kraken toutes les 5 secondes, devis de Jupiter toutes les 10, prix de huit autres bourses toutes les 15 (depuis le 26/12/2026) ; format en tête de `boite_noire.py`. `*_brusque` : chute brusque, une lecture par minute pendant 70 minutes. `essai*` : répétition de la semaine |
 | `rattrapages.csv` | Journal des minutes et heures comblées |
 | `etat_relais.json`, `etat_collectes.json` | Mémoire passée au tour suivant |
 

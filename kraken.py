@@ -23,6 +23,7 @@ SANS = frozenset(                       # comme la règle : ni BTC ni ETH ni leu
     "XBT BTC ETH ETH2 USDT USDC DAI PYUSD USDG USDS TUSD USDD USDE EURT EURC EURQ EURR USDQ USDR EUROP EUR USD GBP AUD CAD CHF JPY PAXG XAUT USTC UST RLUSD "
     "FDUSD USD1 GUSD FIDD USDUC AUSD USDH TBTC WBTC MSOL JITOSOL BMSOL CBETH LSETH STETH WETH WAXL KUSD".split())
 CHEZ_HYPERLIQUID = {"XDG": "DOGE"}      # nom de Kraken -> nom de Hyperliquid, quand il change
+AILLEURS = {"LUNA": "LUNC", "LUNA2": "LUNA", "LIGHTER": "LIT"}      # … et sur les bourses de autres.py
 
 
 def _chronometrer(question, garder):

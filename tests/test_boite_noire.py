@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 from concurrent.futures import Future
 
@@ -29,6 +30,12 @@ class Marche:
     def __init__(self):
         self.prix, self.muets, self.demandes = dict.fromkeys(CRYPTOS, 100.), set(), 0
         self.la_bas, self.etat, self.erreurs = {}, "online", {}       # Kraken : prix qui s'écartent, état déclaré, {question: erreur}
+
+    def ailleurs(self, bourse):
+        if bourse in self.muets:
+            raise TimeoutError
+        noms = {"kraken": lambda c: {"XDG": "DOGE"}.get(c, c), "okx": lambda c: "1000" + c if c == "C3" else c}.get(bourse, lambda c: c)
+        return {noms(c): p * (1000 if noms(c).startswith("1000") else 1) for c, p in self.prix.items()}, 1
 
     def kraken(self, question):
         nom, _, reste = question.partition("?")
@@ -82,6 +89,10 @@ class Invente(unittest.TestCase):
         self.m, self.d, self.t, self.reveils = Marche(), tempfile.TemporaryDirectory(), DEBUT, []
         self.avant = B.collectes._json, B.DOSSIER
         B.collectes._json, B.DOSSIER, self.brusques, krach.BRUSQUES = self.m.lire, self.d.name, krach.BRUSQUES, self.BRUSQUES
+        lecteurs = {b: lambda b=b: self.m.ailleurs(b) for b in B.autres.LECTEURS}
+        remplace = unittest.mock.patch.dict(B.autres.LECTEURS, lecteurs)
+        remplace.start()
+        self.addCleanup(remplace.stop)
         self.marche = krach.Marche()
         self.alertes = []
         self.boite({"essai": DEBUT, "version": B.VERSION})
@@ -364,6 +375,11 @@ class ChezKraken(Invente):
         demande, ms, acheteurs, vendeurs = lues[-1]["kraken"]["JUP"]
         self.assertEqual((len(acheteurs), acheteurs[0], vendeurs[0]), (25, ["99", "1"], ["101", "2"]))
         self.assertTrue(abs(demande - time.time()) < 60 and 0 <= ms < 1000)
+        bourses = [x for x in lues if "autres" in x]
+        self.assertEqual([x["t"] - signal for x in bourses], list(range(0, 605, 15)))
+        a, = bourses[-1]["autres"]
+        self.assertEqual((a["muettes"], set(a["prix"])), ([], {B.autres.unite(c)[0] for c in {*lues[0]["carnets"], *lues[0]["kraken"]} - {"etat"}}))
+        self.assertEqual((len(set(a["prix"]["C3"].values())), len(a["prix"]["C3"]), a["prix"]["SEULE"]), (1, 8, {}))
         self.boite(self.b.etat())
         self.t = signal + 48 * 3600
         self.avancer(900)
@@ -430,6 +446,10 @@ class ChezKraken(Invente):
         self.b.essai, self.m.erreurs = 0, {"Depth": "EGeneral:Too many requests"}
         self.avancer(6 * 60)
         self.assertTrue(self.reveils and all("kraken.py" in r for r in self.reveils))
+        self.b.essai, self.m.erreurs, self.m.muets = 0, {}, {"gate", "mexc", "okx"}
+        self.reveils.clear()
+        self.avancer(6 * 60)
+        self.assertTrue(self.reveils and all("autres.py" in r and "gate" in r for r in self.reveils))
 
 
 if __name__ == "__main__":
