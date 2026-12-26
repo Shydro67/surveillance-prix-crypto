@@ -30,14 +30,17 @@ enregistrer() {
 # Seconde source des ordres étalés, à part : si elle tombe ou ne s'installe pas, le relevé principal n'en sait rien.
 (python3 -m pip install --quiet --disable-pip-version-check websockets==17.4 && exec python3 "$code/officiel.py" $((duree - 20)) "$dossier") &
 second=$!
+# Carnets des tours « hausse ou baisse » de Lighter, à part aussi ; il attend que la ligne du dessus ait installé websockets.
+(until python3 -c "import websockets" 2>/dev/null; do sleep 2; done; exec python3 "$code/tours.py" $((duree - 30)) "$dossier") &
+troisieme=$!
 python3 "$code/collecter.py" "$duree" "$dossier" &
 pid=$!
-trap 'kill -TERM $pid $second 2>/dev/null' TERM INT
+trap 'kill -TERM $pid $second $troisieme 2>/dev/null' TERM INT
 n=0
 while kill -0 $pid 2>/dev/null; do
   sleep 10; n=$((n + 1))
   if [ $((n % 180)) -eq 0 ]; then enregistrer || true; fi
 done
 wait $pid; statut=$?
-kill -TERM $second 2>/dev/null; wait $second
+kill -TERM $second $troisieme 2>/dev/null; wait $second $troisieme
 enregistrer && exit $statut
