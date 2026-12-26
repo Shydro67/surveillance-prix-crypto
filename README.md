@@ -10,8 +10,8 @@ Script sans IA qui tourne sur GitHub Actions, même ordinateur éteint. Données
 3. Note les carnets d'ordres de 24 marchés Hyperliquid et les très fortes baisses sur Kraken (`collectes.py`).
 
 À côté, toutes les 5 secondes, `boite_noire.py` lit le prix de toutes les cryptos de Hyperliquid. Quand tout le marché s'effondre, elle enregistre pendant dix minutes
-ce qu'on pouvait vraiment acheter, là et chez Kraken (`kraken.py` : l'état de la bourse, ses carnets, son temps de réponse, ses erreurs), le prix des mêmes cryptos
-sur huit autres bourses (`autres.py`), et de nouveau 48 heures après ; une répétition d'une minute chaque semaine vérifie que tout s'écrit.
+ce qu'on pouvait vraiment acheter, là, chez Kraken (`kraken.py`) et chez Coinbase (`coinbase.py`) : ce que la bourse accepte, ses carnets, son temps de réponse,
+ses erreurs. Elle note aussi le prix des mêmes cryptos sur huit autres bourses (`autres.py`), et de nouveau 48 heures après ; une répétition d'une minute chaque semaine vérifie que tout s'écrit.
 
 Quand Kraken et OKX se contredisent de plus de 1 %, Binance départage : une plateforme figée en plein krach ne bloque pas l'alerte.
 Une notification que ntfy refuse est retentée à chaque minute, puis au tour suivant. Une source muette depuis une heure, ou une

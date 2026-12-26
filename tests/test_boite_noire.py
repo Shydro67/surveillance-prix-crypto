@@ -15,13 +15,15 @@ from concurrent.futures import Future
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import boite_noire as B  # noqa: E402
+import coinbase  # noqa: E402
 import krach  # noqa: E402
 import kraken  # noqa: E402
 
 DEBUT = 1_797_861_600
 SOLANA = list(B.JETONS)[:8]
 CRYPTOS = SOLANA + [f"C{i}" for i in range(30)]
-CHEZ_KRAKEN = ["SEULE", "XDG"] + CRYPTOS[:6] + CRYPTOS[8:]            # de la plus échangée à la moins ; SEULE n'existe que chez Kraken
+CHEZ_KRAKEN = ["SEULE", "XDG"] + CRYPTOS[:6] + CRYPTOS[8:]            # de la plus échangée à la moins ; SEULE n'existe pas chez Hyperliquid
+CHEZ_COINBASE = ["SEULE"] + CRYPTOS[5:] + CRYPTOS[:5]
 
 
 class Marche:
@@ -29,7 +31,8 @@ class Marche:
 
     def __init__(self):
         self.prix, self.muets, self.demandes = dict.fromkeys(CRYPTOS, 100.), set(), 0
-        self.la_bas, self.etat, self.erreurs = {}, "online", {}       # Kraken : prix qui s'écartent, état déclaré, {question: erreur}
+        self.la_bas, self.etat, self.erreurs = {}, "online", {}       # Kraken et Coinbase : prix qui s'écartent, état déclaré, {question: erreur}
+        self.refus = {}                                               # Coinbase : {crypto: ce qui est refusé}
 
     def ailleurs(self, bourse):
         if bourse in self.muets:
@@ -52,9 +55,27 @@ class Marche:
              "Depth": lambda: {reste.split("&")[0][5:]: {"asks": [["101", "2", 5]] * 25, "bids": [["99", "1", 5]] * 25}}}[nom]()
         return {"error": [], "result": r}
 
+    def coinbase(self, question):
+        nom, _, reste = question.partition("?")
+        if nom in self.erreurs:
+            self.erreurs[nom]()
+        q = [x.split("=") for x in reste.split("&") if x]
+        if nom == "stats":
+            return {c + "-USD": {"stats_24hour": {"last": str(self.la_bas.get(c, self.prix.get(c, 100.))), "volume": str(9e4 - i * 1e3)}}
+                    for i, c in enumerate(["EURC", "SANSUSDC"] + CHEZ_COINBASE)}
+        if nom == "product_book":
+            return {"pricebook": {"bids": [{"price": "99", "size": "1"}] * 25, "asks": [{"price": "101", "size": "2"}] * 25, "time": "2026-12-26T18:00:00.1Z"}}
+        drapeaux = dict.fromkeys([*coinbase.INTERDITS, "post_only", "limit_only"], False)
+        demandees = [v for n, v in q if n == "product_ids"]
+        return {"products": [{"base_currency_id": c, "quote_currency_id": m, "product_id": f"{c}-{m}", "status": "online", "alias_to": [c + "-USDC"] * (c != "SANSUSDC"),
+                              **drapeaux, **dict.fromkeys(self.refus.get(c, []), True)}
+                             for c in ["EURC", "SANSUSDC"] + CHEZ_COINBASE for m in ("USD", "EUR") if not demandees or f"{c}-{m}" in demandees]}
+
     def lire(self, url, corps=None, timeout=10):
         if "api.kraken.com" in url:
             return self.kraken(url.rsplit("/", 1)[1])
+        if "coinbase.com" in url:
+            return self.coinbase(url.rsplit("/", 1)[1])
         self.demandes += 1
         quoi = corps["type"] if corps else "jupiter"
         if quoi in self.muets:
@@ -99,7 +120,7 @@ class Invente(unittest.TestCase):
 
     def boite(self, etat):
         self.b = B.Boite(self.marche, json.loads(json.dumps(etat)), self.reveils.append)
-        self.b.equipe_kraken = Aussitot()
+        self.b.equipe_comptant = Aussitot()
 
     def tearDown(self):
         (B.collectes._json, B.DOSSIER), krach.BRUSQUES = self.avant, self.brusques
@@ -356,7 +377,7 @@ class ChuteBrusque(Invente):
         self.assertEqual(sorted(r["nom"][15:] for r in self.b.retours), ["_48h", "_brusque_48h"])
 
 
-class ChezKraken(Invente):
+class AuComptant(Invente):
     BRUSQUES = (99, 99)
 
     def prises(self, nom=None):
@@ -372,19 +393,22 @@ class ChezKraken(Invente):
         self.assertEqual({len(x["kraken"]) for x in lues}, {11})
         self.assertEqual(set(lues[0]["kraken"]), {"etat", "SEULE", *CHEZ_KRAKEN[2:11]})
         self.assertEqual(lues[0]["kraken"]["etat"][2], "online")
-        demande, ms, acheteurs, vendeurs = lues[-1]["kraken"]["JUP"]
-        self.assertEqual((len(acheteurs), acheteurs[0], vendeurs[0]), (25, ["99", "1"], ["101", "2"]))
-        self.assertTrue(abs(demande - time.time()) < 60 and 0 <= ms < 1000)
+        self.assertEqual({len(x["coinbase"]) for x in lues}, {11})
+        self.assertEqual((set(lues[0]["coinbase"]), lues[0]["coinbase"]["etat"][2]), ({"etat", "SEULE", *CRYPTOS[5:14]}, {}))
+        for demande, ms, acheteurs, vendeurs, *heure in (lues[-1]["kraken"]["JUP"], lues[-1]["coinbase"]["C0"]):
+            self.assertEqual((len(acheteurs), acheteurs[0], vendeurs[0]), (25, ["99", "1"], ["101", "2"]))
+            self.assertTrue(abs(demande - time.time()) < 60 and 0 <= ms < 1000)
+        self.assertEqual(heure, ["2026-12-26T18:00:00.1Z"])
         bourses = [x for x in lues if "autres" in x]
         self.assertEqual([x["t"] - signal for x in bourses], list(range(0, 605, 15)))
         a, = bourses[-1]["autres"]
-        self.assertEqual((a["muettes"], set(a["prix"])), ([], {B.autres.unite(c)[0] for c in {*lues[0]["carnets"], *lues[0]["kraken"]} - {"etat"}}))
+        self.assertEqual((a["muettes"], set(a["prix"])), ([], {B.autres.unite(c)[0] for c in {*lues[0]["carnets"], *lues[0]["kraken"], *lues[0]["coinbase"]} - {"etat"}}))
         self.assertEqual((len(set(a["prix"]["C3"].values())), len(a["prix"]["C3"]), a["prix"]["SEULE"]), (1, 8, {}))
         self.boite(self.b.etat())
         self.t = signal + 48 * 3600
         self.avancer(900)
         retour = self.prises(max(os.listdir(self.d.name), key=len))
-        self.assertEqual((len(retour), set(retour[0]["kraken"])), (11, set(lues[0]["kraken"])))
+        self.assertEqual((len(retour), *(set(retour[0][b]) for b in B.COMPTANT)), (11, *(set(lues[0][b]) for b in B.COMPTANT)))
 
     def test_chute_brusque_et_relais(self):
         krach.BRUSQUES = self.brusques
@@ -397,8 +421,9 @@ class ChezKraken(Invente):
         premier, suite = sorted(os.listdir(self.d.name), key=len)
         a, b = self.prises(premier), self.prises(suite)
         self.assertEqual(len({x["t"] // 60 for x in a + b}), 71)
-        self.assertEqual({tuple(x["kraken"]) for x in a}, {tuple(x["kraken"]) for x in b})
-        self.assertEqual(len(b[0]["kraken"]), 11)
+        for bourse in B.COMPTANT:
+            self.assertEqual({tuple(x[bourse]) for x in a}, {tuple(x[bourse]) for x in b})
+            self.assertEqual(len(b[0][bourse]), 11)
 
     def test_panne_de_kraken_pendant_la_chute(self):
         self.avancer(900)
@@ -410,9 +435,9 @@ class ChezKraken(Invente):
         self.assertEqual(len(lues), 121)
         self.assertEqual({len(x["kraken"]) for x in lues}, {11})             # choisies d'après Hyperliquid
         self.assertEqual(set(lues[0]["kraken"]) - {"etat"}, set(CHEZ_KRAKEN[2:12]))
-        k = self.b.kraken
+        k = self.b.comptant["kraken"]
         k.noms = dict.fromkeys(k.noms, "") | {"PEPE": ""}
-        k.volumes["PEPE"] = 9e9
+        k.releves[0]["PEPE"] = 1, 9e9
         self.assertEqual(list(k.plus_tombees({"DOGE": -.5, "kPEPE": -.4, "C3": -.3}))[:3], ["XDG", "PEPE", "C3"])      # d'autres noms chez Hyperliquid
         self.assertEqual((lues[5]["kraken"]["etat"][2:], lues[5]["kraken"]["JUP"][2:]), (["maintenance"], ["EService:Unavailable"]))
         self.assertTrue(all(isinstance(c, list) for x in lues for c in x["carnets"].values()))
@@ -423,11 +448,32 @@ class ChezKraken(Invente):
         self.m.erreurs = {"SystemStatus": coupe}
         self.assertEqual(kraken.etat()[2:], ["HTTP Error 520: Web server is returning an unknown error"])
 
+    def test_coinbase_ferme_puis_bride_ses_paires(self):
+        self.m.refus = dict.fromkeys(CHEZ_COINBASE, ["cancel_only"])
+        self.avancer(900)
+        paires = self.b.comptant["coinbase"]
+        self.assertEqual(paires.noms, {})                                    # rien à acheter : la liste est redemandée chaque minute
+        self.m.refus = {"C0": ["limit_only"], "C2": ["trading_disabled"]}
+        self.avancer(300)
+        self.assertEqual(set(paires.noms), set(CHEZ_COINBASE) - {"C2"})      # ni la monnaie, ni la paire sans USDC, ni celle qui est fermée
+        self.tomber(.10)
+        self.avancer(30)
+        self.m.refus["C1"] = ["cancel_only", "limit_only"]
+        self.m.erreurs = {"product_book": lambda: self.fail("trop lent")}
+        self.avancer(575)
+        lues = self.prises()
+        self.assertEqual([x["coinbase"]["etat"][2] for x in (lues[0], lues[-1])],
+                         [{"C0-USD": ["limit_only"]}, {"C0-USD": ["limit_only"], "C1-USD": ["cancel_only", "limit_only"]}])
+        self.assertEqual([coinbase.bonne(x["coinbase"][c]) for x in (lues[0], lues[-1]) for c in ("etat", "C0")], [True, True, True, False])
+        self.assertEqual(lues[-1]["coinbase"]["C0"][2:], ["trop lent"])
+        self.assertEqual(coinbase.etat(["C0-USD", "PARTIE-USD"])[2], {"C0-USD": ["limit_only"], "PARTIE-USD": ["absente"]})
+        self.assertEqual(paires.chez_hyperliquid["TON"], "GRAM")
+
     def test_kraken_trop_lent_ne_retarde_personne(self):
         self.avancer(900)
         libre = threading.Event()
         self.m.erreurs = {"Depth": lambda: libre.wait(20) and {}["fin"]}
-        self.b.equipe_kraken = B.ThreadPoolExecutor(36)
+        self.b.equipe_comptant = B.ThreadPoolExecutor(36)
         self.tomber(.10)
         debut = time.time()
         self.avancer(40)
@@ -446,6 +492,10 @@ class ChezKraken(Invente):
         self.b.essai, self.m.erreurs = 0, {"Depth": "EGeneral:Too many requests"}
         self.avancer(6 * 60)
         self.assertTrue(self.reveils and all("kraken.py" in r for r in self.reveils))
+        self.b.essai, self.m.erreurs = 0, {"product_book": lambda: {}["pricebook"]}
+        self.reveils.clear()
+        self.avancer(6 * 60)
+        self.assertTrue(self.reveils and all("coinbase.py" in r for r in self.reveils))
         self.b.essai, self.m.erreurs, self.m.muets = 0, {}, {"gate", "mexc", "okx"}
         self.reveils.clear()
         self.avancer(6 * 60)

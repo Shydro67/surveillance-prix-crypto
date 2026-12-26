@@ -26,22 +26,23 @@ CHEZ_HYPERLIQUID = {"XDG": "DOGE"}      # nom de Kraken -> nom de Hyperliquid, q
 AILLEURS = {"LUNA": "LUNC", "LUNA2": "LUNA", "LIGHTER": "LIT"}      # … et sur les bourses de autres.py
 
 
-def _chronometrer(question, garder):
+def chronometrer(url, garder):
+    """[instant de la demande, millisecondes, *ce que `garder` rend de la réponse], ou l'erreur à la place."""
     t = time.time()
     try:
-        d = collectes._json(API + question, timeout=DELAI)
-        lu = [" ".join(d["error"])] if d["error"] else garder(d["result"])
+        d = collectes._json(url, timeout=DELAI)
+        lu = [" ".join(d["error"])] if d.get("error") else garder(d)
     except Exception as e:
         lu = [str(e) or type(e).__name__]
     return [round(t, 2), round(1000 * (time.time() - t)), *lu]
 
 
-def etat():
-    return _chronometrer("SystemStatus", lambda r: [r["status"]])
+def etat(paires=()):
+    return chronometrer(API + "SystemStatus", lambda d: [d["result"]["status"]])
 
 
 def carnet(paire):
-    return _chronometrer(f"Depth?pair={paire}&count=25", lambda r: [[x[:2] for x in next(iter(r.values()))[cote]] for cote in ("bids", "asks")])
+    return chronometrer(f"{API}Depth?pair={paire}&count=25", lambda d: [[x[:2] for x in next(iter(d["result"].values()))[cote]] for cote in ("bids", "asks")])
 
 
 def bonne(lecture):
@@ -50,38 +51,44 @@ def bonne(lecture):
 
 
 class Paires:
-    """Les paires en dollars de Kraken et leurs prix des quinze dernières minutes."""
+    """Les paires en dollars de la bourse et leurs prix des quinze dernières minutes."""
+    chez_hyperliquid = CHEZ_HYPERLIQUID
 
     def __init__(self):
-        self.noms, self.nommees, self.releves, self.volumes = {}, 0, deque(maxlen=krach.MEDIANE_MIN), {}
+        self.noms, self.nommees, self.releves = {}, 0, deque(maxlen=krach.MEDIANE_MIN)
+
+    def nommer(self):
+        """{crypto: paire} : ce que la règle a le droit d'acheter."""
+        return {b: k for k, v in collectes._json(API + "AssetPairs", timeout=DELAI)["result"].items() for b, _, monnaie in [v.get("wsname", "").partition("/")]
+                if monnaie == "USD" and v["aclass_base"] == "currency" and v["status"] == "online" and b not in SANS}
+
+    def cotes(self):
+        """{crypto: (dernier prix, dollars échangés en 24 heures)}"""
+        r = collectes._json(API + "Ticker", timeout=DELAI)["result"]
+        return {c: (float(r[k]["c"][0]), float(r[k]["v"][1]) * float(r[k]["p"][1])) for c, k in self.noms.items() if k in r}
 
     def relever(self):
-        """{crypto: dernier prix}, et les dollars échangés en 24 heures."""
-        if time.time() - self.nommees > 6 * 3600:
-            paires = collectes._json(API + "AssetPairs", timeout=DELAI)["result"]
-            self.noms = {b: k for k, v in paires.items() for b, _, monnaie in [v.get("wsname", "").partition("/")]
-                         if monnaie == "USD" and v["aclass_base"] == "currency" and v["status"] == "online" and b not in SANS}
-            self.nommees = time.time()
-        lus = {c: r[k] for r in [collectes._json(API + "Ticker", timeout=DELAI)["result"]] for c, k in self.noms.items() if k in r}
-        self.volumes = {c: float(x["v"][1]) * float(x["p"][1]) for c, x in lus.items()}
-        return {c: float(x["c"][0]) for c, x in lus.items()}
+        if not self.noms or time.time() - self.nommees > 6 * 3600:      # vide : la bourse avait tout fermé, on redemande
+            self.noms, self.nommees = self.nommer(), time.time()
+        return self.cotes()
 
     def suivre(self):
         """Chaque minute."""
         self.releves.append(self.relever())
 
     def plus_tombees(self, ailleurs):
-        """{crypto: paire} : ce que la règle achèterait. Kraken muet, ou suivi depuis trop peu de temps : d'après la baisse chez Hyperliquid (`ailleurs`)."""
+        """{crypto: paire} : ce que la règle achèterait. Bourse muette, ou suivie depuis trop peu de temps : d'après la baisse chez Hyperliquid (`ailleurs`)."""
         avant = list(self.releves)
         try:
             prix = self.relever()
         except Exception:
             prix = {}
+        ancien = next((r for r in avant if r), prix)                            # les volumes d'avant la chute, qui les fait baisser
+        volumes = {c: v for c, (_, v) in ancien.items() if v >= VOLUME and c in self.noms}
 
         def baisse(c):
-            p = [x[c] for x in avant if c in x]
+            p = [x[c][0] for x in avant if c in x]
             if c in prix and len(p) >= krach.PRESENTS_MIN:
-                return prix[c] / median(p) - 1
-            return ailleurs.get(CHEZ_HYPERLIQUID.get(c, c), ailleurs.get("k" + c, 0))
-        grosses = sorted((c for c, v in self.volumes.items() if v >= VOLUME), key=self.volumes.get, reverse=True)[:PARMI]
-        return {c: self.noms[c] for c in sorted(grosses, key=baisse)[:ACHETEES]}
+                return prix[c][0] / median(p) - 1
+            return ailleurs.get(self.chez_hyperliquid.get(c, c), ailleurs.get("k" + c, 0))
+        return {c: self.noms[c] for c in sorted(sorted(volumes, key=volumes.get, reverse=True)[:PARMI], key=baisse)[:ACHETEES]}
