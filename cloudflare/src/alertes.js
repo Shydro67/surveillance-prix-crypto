@@ -7,10 +7,10 @@ export const NIVEAUX_48H = {
   BTC: [8, 12, 18], ETH: [12, 18, 25], SOL: [14, 20, 30], BNB: [8, 12, 18], XRP: [14, 20, 30], HYPE: [15, 22, 30],
 };
 const FENETRE_48H = 48 * 3600;
-const STABLES = ["USDC", "USDT"];
+export const STABLES = ["USDC", "USDT"];
 const ECART_STABLE = 0.5;
 const ECART_SOURCES = 1.5;
-const ECART_CONFIRMATION = 1.0;
+export const ECART_CONFIRMATION = 1.0;
 const PAUSE_ALERTE_S = 3600;
 const PAUSE_ECART_S = 6 * 3600;
 const VAGUE_S = 2 * 3600;
@@ -109,10 +109,11 @@ export class Vigie {
     return { series, vus: [...this.vus], derniere: this.derniere, declenches: [...this.declenches], vague: this.vague };
   }
 
-  charger(t, prix, prixOkx = {}, deSecours = []) {
+  charger(t, prix, prixOkx = {}, deSecours = [], departages = {}) {
     for (const [a, p] of Object.entries(prix)) {
       const s = (this.series[a] ??= new Serie());
-      if (Vigie.deuxSources(a, p, prixOkx, deSecours)) s.ajouter(t, p);
+      if (a in departages) s.ajouter(t, departages[a]);
+      else if (Vigie.deuxSources(a, p, prixOkx, deSecours)) s.ajouter(t, p);
     }
   }
 
@@ -160,15 +161,17 @@ export class Vigie {
       + `mais encore 5 % de baisse en route dans ${c.encore_5pct_plus_bas_24h_pct} % des cas.`;
   }
 
-  /** Prix d'une minute (`t` en secondes) -> alertes de cette minute. `prixOkx` : deuxième source, appelée `nom` dans le texte. */
-  examiner(t, prix, prixOkx = {}, deSecours = [], nom = "OKX", principale = "Kraken") {
-    this.charger(t, prix, prixOkx, deSecours);
+  /** Prix d'une minute (`t` en secondes) -> alertes de cette minute. `prixOkx` : deuxième source, appelée `nom` dans le texte.
+   *  `departages` : { actif: prix du milieu de trois sources }, quand les deux premières se contredisent. */
+  examiner(t, prix, prixOkx = {}, deSecours = [], nom = "OKX", principale = "Kraken", departages = {}) {
+    this.charger(t, prix, prixOkx, deSecours, departages);
     const alertes = [], vus = new Set();
     const confirme = (cle) => { vus.add(cle); return this.vus.has(cle); };
-    const deux = (a, v) => Vigie.deuxSources(a, v, prixOkx, deSecours);
+    const deux = (a, v) => a in departages || Vigie.deuxSources(a, v, prixOkx, deSecours);
     const repos = (cle, pause) => t - (this.derniere[cle] ?? 0) >= pause;
 
-    for (const [a, v] of Object.entries(prix)) {
+    for (const [a, lu] of Object.entries(prix)) {
+      const v = departages[a] ?? lu;
       if (STABLES.includes(a)) {
         const ecart = (v - 1) * 100, cle = `decrochage|${a}`;
         if (Math.abs(ecart) >= ECART_STABLE && confirme(cle) && repos(cle, PAUSE_ALERTE_S)) {
@@ -201,12 +204,12 @@ export class Vigie {
         }
       }
       if (prixOkx[a] && !deSecours.includes(a)) {
-        const ecart = (v / prixOkx[a] - 1) * 100, cle = `ecart_sources|${a}`;
+        const ecart = (lu / prixOkx[a] - 1) * 100, cle = `ecart_sources|${a}`;
         if (Math.abs(ecart) >= ECART_SOURCES && confirme(cle) && repos(cle, PAUSE_ECART_S)) {
           this.derniere[cle] = t;
           alertes.push({
-            genre: "ecart_sources", actif: a, prix: v, sens: "", telephone: false, urgence: false, niveau: null, sonore: false,
-            texte: `${a} : ${principale} ${fmt(v)} $ et ${nom} ${fmt(prixOkx[a])} $ (${fr(ecart, 1, true)} %)`,
+            genre: "ecart_sources", actif: a, prix: lu, sens: "", telephone: false, urgence: false, niveau: null, sonore: false,
+            texte: `${a} : ${principale} ${fmt(lu)} $ et ${nom} ${fmt(prixOkx[a])} $ (${fr(ecart, 1, true)} %)`,
           });
         }
       }

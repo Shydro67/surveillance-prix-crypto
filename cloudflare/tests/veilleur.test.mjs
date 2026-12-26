@@ -128,6 +128,30 @@ test("krach de 7 % : une seule sonnerie, le fil réveillé, l'alerte enregistré
   assert.ok(m.lignes("alertes.csv").length >= 4);
 });
 
+test("une plateforme figée pendant un krach ne bloque pas l'alerte ; une plateforme seule qui se trompe n'en crée pas", async () => {
+  const chute = (a, i) => (["USDC", "USDT", "JLP"].includes(a) ? BASE[a] : BASE[a] * (1 - .07 * Math.min(Math.max(i - 100, 0), 10) / 10));
+  for (const figee of [undefined, "okx"]) {                       // sans nom : Bitstamp
+    const m = new Monde({ prix: (a, i, source) => (source === figee ? BASE[a] : chute(a, i)) });
+    await m.avancer(200);
+    assert.equal(m.tel.filter((x) => x[1] === "high").length, 1, `${figee ?? "Bitstamp"} figé`);
+    assert.match(m.tel[0][2], /BTC −/);
+  }
+  for (const fausse of [undefined, "okx"]) {
+    const m = new Monde({ prix: (a, i, source) => (source === fausse ? chute(a, i) : BASE[a]) });
+    await m.avancer(200);
+    assert.deepEqual(m.tel, [], `${fausse ?? "Bitstamp"} seul`);
+  }
+});
+
+test("krach du JLP pendant que CoinGecko ne répond pas : cru au cinquième relevé", async () => {
+  const m = new Monde({ prix: (a, i) => (a === "JLP" && i >= 20 ? 2.5 : BASE[a]) });      // CoinGecko rend une réponse vide
+  await m.avancer(70);
+  const jlp = m.lignes("minutes/2026-12-22.csv").map((l) => l.split(",")[8]);
+  const debut = jlp.indexOf("");
+  assert.deepEqual(jlp.slice(debut - 1, debut + 6), ["3.2", "", "", "", "", "2.5", "2.5"]);      // quatre refus, puis cru
+  assert.equal(jlp.filter((p) => p === "").length, 4);
+});
+
 test("arrêt brutal à chaque minute : aucune alerte perdue ni répétée", async () => {
   const prix = (a, i) => (["USDC", "USDT"].includes(a) ? 1 : BASE[a] * (1 - .09 * i / 300));
   const x = new Monde({ prix }), y = new Monde({ prix });

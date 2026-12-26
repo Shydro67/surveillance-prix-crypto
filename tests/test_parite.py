@@ -22,9 +22,9 @@ import { Vigie, message, REGLAGES } from %s;
 const { minutes, contexte } = JSON.parse(fs.readFileSync(0, "utf8"));
 let v = new Vigie({}, contexte);
 const out = [];
-minutes.forEach(([t, prix, okx, secours], i) => {
+minutes.forEach(([t, prix, okx, secours, departages], i) => {
   if (i %% 500 === 499) v = new Vigie(JSON.parse(JSON.stringify(v.etat())), contexte); // arrêt et reprise
-  const r = v.examiner(t, prix, okx, secours);
+  const r = v.examiner(t, prix, okx, secours, "OKX", "Kraken", departages);
   if (r.length) out.push([t, r.map((a) => [a.genre, a.actif, a.prix, a.texte, a.sens, a.telephone, a.urgence, a.niveau, a.sonore]), message(r)]);
 });
 console.log(JSON.stringify({ out, reglages: REGLAGES }));
@@ -51,7 +51,10 @@ def minutes_inventees(graine, n):
         okx = {a: round(p * (1 + h.gauss(0, .0008) + (.02 if h.random() < .002 else 0)), 6)
                for a, p in prix.items() if a != "JLP"} if h.random() > .02 else {}
         secours = [a for a in okx if a not in lu]
-        out.append([t, {**lu, **{a: okx[a] for a in secours}}, okx, secours])
+        # deux sources en désaccord : une troisième départage une fois sur deux
+        departages = {a: sorted((lu[a], okx[a], round(prix[a] * (1 + h.gauss(0, .0008)), 6)))[1] for a in lu
+                      if a in okx and a not in alertes.STABLES and abs(lu[a] / okx[a] - 1) > .01 and h.random() < .5}
+        out.append([t, {**lu, **{a: okx[a] for a in secours}}, okx, secours, departages])
     return out
 
 
@@ -64,8 +67,10 @@ class Parite(unittest.TestCase):
         for graine in range(4):
             minutes = minutes_inventees(graine, 6000)
             v, attendu = alertes.Vigie(contexte=contexte), []
-            for t, prix, okx, secours in minutes:
-                r = v.examiner(t, prix, okx, set(secours))
+            departagees = sum(bool(m[4]) for m in minutes)
+            self.assertGreater(departagees, 10)
+            for t, prix, okx, secours, departages in minutes:
+                r = v.examiner(t, prix, okx, set(secours), departages)
                 if r:
                     attendu.append([t, [[a.genre, a.actif, a.prix, a.texte, a.sens, a.telephone, a.urgence, a.niveau, a.sonore]
                                         for a in r], list(alertes.message(r))])
