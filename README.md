@@ -63,6 +63,10 @@ dont `collecter.py` dépend. Il écrit dans `HH.officiel.jsonl.gz`. S'il tombe, 
 `flux/tours.py` tourne à part aussi (depuis le 26/12/2026) : toutes les 5 secondes, les trois meilleures offres d'achat et de vente des tours « hausse ou
 baisse » de Lighter sur BTC et ETH (5 minutes, 15 minutes, 1 heure). Il écrit dans `HH.tours.jsonl.gz`. Lighter ne publie pas ses carnets passés.
 
+`flux/fin_options.py`, à part lui aussi (depuis le 26/12/2026) : chaque matin de 7 h 29 à 8 h 00 UTC, toutes les 5 secondes, les trois meilleures offres
+d'achat et de vente des options de Deribit qui expirent ce jour-là, et l'indice qui décide de leur valeur. Il écrit dans `07.fin_options.jsonl.gz` et dort
+le reste du temps.
+
 ## Achats annoncés (`achats/`, depuis le 23/12/2026)
 
 `achats/suivre.py` suit, sans argent, les gros achats de petits jetons annoncés d'avance sur Ethereum, Base, Arbitrum, Gnosis et
