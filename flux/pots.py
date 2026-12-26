@@ -52,7 +52,8 @@ def fermeture(brut):
 
 
 def pots(minute):
-    """Comptes changés depuis leur dernière note : [[adresse, contenu brut], ...]."""
+    """Comptes changés depuis leur dernière note : [[adresse, contenu brut], ...]. Près d'une fermeture, la ligne est écrite même vide : elle
+    dit que la lecture a eu lieu et que rien n'a bougé."""
     if not _etat["ouvert"]:
         if minute % 10 or solana("getAccountInfo", PROGRAMME, {"encoding": "base64", "dataSlice": {"offset": 0, "length": 0}})["value"] is None:
             return []
@@ -65,7 +66,8 @@ def pots(minute):
     _etat["fermetures"] = {a: fermeture(b) for a, b in lus.items()}
     x = [[a, b] for a, b in lus.items() if _etat["notes"].get(a) != b and (minute % 15 == 0 or -300 <= _etat["fermetures"][a] - t <= 3900)]
     _etat["notes"].update(x)
-    return [{"g": "pots", "x": x}] if x else []
+    proche = any(-300 <= f - t <= 3900 for f in _etat["fermetures"].values())
+    return [{"g": "pots", "n": len(lus), "x": x}] if x or proche else []
 
 
 def cotes(minute):
@@ -81,12 +83,16 @@ def cotes(minute):
             m = [[m.get("groupItemTitle"), m.get("bestBid"), m.get("bestAsk")] for m in e["markets"]
                  if m.get("sportsMarketType") == "moneyline" or (m.get("sportsMarketType") == "totals" and m["question"].endswith("O/U 2.5"))]
             if m:
-                out.append([e["title"], e["startTime"], m])
+                out.append([e["title"], e["startTime"], m, s])
     return [{"g": "cotes_foot", "x": out}] if out else []
 
 
 def pots_et_cotes(minute):
-    return pots(minute) + cotes(minute)
+    lignes = pots(minute)
+    try:
+        return lignes + cotes(minute)
+    except Exception as e:       # une panne des cotes ne doit pas faire perdre les pots déjà marqués comme notés
+        return lignes + [{"g": "panne", "quoi": "cotes_foot", "erreur": f"{type(e).__name__} {e}"[:120]}]
 
 
 if __name__ == "__main__":
