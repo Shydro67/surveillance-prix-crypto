@@ -55,6 +55,9 @@ toutes les 30 minutes dans la branche `donnees-flux` (un fichier `.jsonl.gz` par
 `flux/officiel.py` tourne à côté, à part : il relève les mêmes ordres étalés chez Hyperliquid même, sans passer par Hypurrscan, le site privé
 dont `collecter.py` dépend. Il écrit dans `HH.officiel.jsonl.gz`. S'il tombe, le relevé principal n'en sait rien ; si Hypurrscan ferme, il le remplace.
 
+`flux/tours.py` tourne à part aussi (depuis le 26/12/2026) : toutes les 5 secondes, les trois meilleures offres d'achat et de vente des tours « hausse ou
+baisse » de Lighter sur BTC et ETH (5 minutes, 15 minutes, 1 heure). Il écrit dans `HH.tours.jsonl.gz`. Lighter ne publie pas ses carnets passés.
+
 ## Achats annoncés (`achats/`, depuis le 23/12/2026)
 
 `achats/suivre.py` suit, sans argent, les gros achats de petits jetons annoncés d'avance sur Ethereum, Base, Arbitrum, Gnosis et
