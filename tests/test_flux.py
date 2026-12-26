@@ -21,6 +21,35 @@ class Flux(unittest.TestCase):
         self.assertEqual(r["d_achat"], [100, 100, 299, None])      # rien au-delà de 98,5 : 2 % inconnu
         self.assertEqual(r["d_vente"], [100, None, None, None])    # carnet reçu jusqu'à 0,4 % seulement
 
+    def test_carnets_larges(self):
+        """Chaque place a son unité : le même carnet (1 BTC à 99 400, 2 à 100 600) doit donner les mêmes dollars partout."""
+        paires = lambda n=1.0, ecrire=str: ([[ecrire(99400), n]], [[ecrire(100600), 2 * n]])
+        objets = lambda n=1.0, p="price", q="size": ([{p: "99400", q: n}], [{p: "100600", q: 2 * n}])
+        cotes = lambda x: dict(zip(("bids", "asks"), x))
+        reponses = {
+            "gateio": cotes(objets(10000, "p", "s")), "futures.kraken": {"orderBook": cotes(paires(1.0, float))},
+            "hyperliquid": {"levels": objets("1", "px", "sz")}, "deribit": {"result": {"bids": [[99400.0, 99400.0]], "asks": [[100600.0, 201200.0]]}},
+            "kucoin": {"data": cotes(paires(1000))}, "dydx": cotes(objets("1")), "bitfinex": [[99400, 3, 1.0], [100600, 1, -2.0]],
+            "bitget": {"data": cotes(paires("1"))}, "mexc": {"data": {"bids": [[99400, 10000, 1]], "asks": [[100600, 20000, 1]]}},
+            "okx": {"data": [{"bids": [["99400", "100", "0", "1"]], "asks": [["100600", "200", "0", "1"]]}]},
+            "coinbase": {"bids": [["99400", "1", 1]], "asks": [["100600", "2", 1]]}, "bitstamp": cotes(paires("1")), "binance": cotes(paires("1")),
+        }
+        lu = lambda url, *a, **k: next(r for cle, r in reponses.items() if cle in url)
+        with mock.patch.object(c, "lire", lu):
+            for p in c.PLACES_LARGES:
+                x = c.carnet_large(p, "BTC")[0]
+                self.assertEqual((x["g"], x["p"], x["achat"], x["vente"]), ("carnet_large", p, 99400, 100600))
+                self.assertEqual((x["d_achat"], x["d_vente"]), ([None] * 4, [None] * 4), p)     # carnet trop court : jamais un total partiel
+        x = c.profondeur([(99400, 1), (90000, 1)], [(100600, 2), (110000, 1)], c.LARGES)
+        self.assertEqual((x["d_achat"], x["d_vente"]), ([99400] * 4, [201200] * 4))
+        for place, valeur in (("gate_contrat", 1), ("deribit", 1), ("kucoin_contrat", 1), ("mexc_contrat", 1), ("okx_contrat", 1), ("bitfinex", 1)):
+            with mock.patch.object(c, "lire", lu):
+                achats, ventes = c.PLACES_LARGES[place]("BTC")
+            self.assertAlmostEqual(float(achats[0][1]), valeur, msg=place)
+            self.assertAlmostEqual(float(ventes[0][1]), 2 * valeur, msg=place)
+        noms = lambda minute: [t[0] for t in c.taches(minute) if t[0].startswith("carnet_large")]
+        self.assertEqual((len(noms(59)), len(noms(4)), noms(0), noms(3)), (26, 26, [], []))
+
     def test_liquidations_une_seule_fois(self):
         page = {"data": [{"details": [{"ts": "2", "posSide": "long", "bkPx": "10", "sz": "1"},
                                       {"ts": "1", "posSide": "short", "bkPx": "11", "sz": "2"}]}]}
