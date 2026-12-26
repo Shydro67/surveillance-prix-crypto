@@ -114,6 +114,23 @@ class Flux(unittest.TestCase):
             self.assertEqual(list(c.prix500_lighter()[0]["x"]), beaucoup[:c.CARNETS_LIGHTER])
             self.assertEqual(len(lus), c.CARNETS_LIGHTER)
 
+    def test_cout_lighter(self):
+        def carnet(url, *a, **k):
+            if "orderBookDetails" in url:
+                return {"order_book_details": [{"symbol": x, "market_id": i, "market_type": "perp", "status": "active"} for i, x in enumerate(("BTC", "NVDA", "SPY"))]}
+            if "market_id=2" in url:
+                raise OSError("panne")
+            o = lambda p, q: {"price": str(p), "remaining_base_amount": str(q)}
+            return {"bids": [o(99, 20), o(98, 1)], "asks": [o(101, 20), o(102, 100)]}
+        with mock.patch.object(c, "lire", carnet), mock.patch.dict(c._lighter, heure=0):
+            x = c.cout_lighter(("NVDA", "SPY", "INCONNUE"))[0]["x"]
+            self.assertRaises(ValueError, c.cout_lighter, ("SPY",))
+        self.assertEqual((list(x), x["NVDA"][:4]), (["NVDA"], [100.0, 99.0, 101.0, None]))                    # 10 000 $ : trop pour ce côté
+        self.assertAlmostEqual(x["NVDA"][4], 10000 / (20 + 7980 / 102), 3)
+        par_minute = [sum(len(t[2][0]) for t in c.taches(m) if t[1] is c.cout_lighter) for m in range(60)]
+        self.assertEqual((sum(par_minute), max(par_minute)), (23, 4))
+        self.assertLess(max(par_minute) + c.CARNETS_LIGHTER + 10, 60)                                          # la limite de Lighter, par minute
+
     def test_ordres_etales(self):
         def o(n, t, a=0, fin=None):
             return {"time": t * 1000, "hash": f"0x{n:012d}" + "0" * 52, "ended": fin,
