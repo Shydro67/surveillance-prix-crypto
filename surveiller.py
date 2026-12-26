@@ -42,6 +42,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 import alertes
+import boite_noire
 import collectes
 import krach
 import rattrapage
@@ -96,6 +97,7 @@ RENVOI_MAX_S = 6 * 3600    # au-delà, un message en retard n'apprend plus rien
 PRIORITES = ("min", "low", "default", "high", "urgent")
 MUETTE_MIN = 60            # une source muette depuis une heure réveille le fil, sans téléphone
 ERREURS_MAX = 5            # erreurs de suite dans la boucle avant de prévenir le téléphone
+PROLONGATION_S = 10 * 60   # un tour ne s'arrête pas au milieu des dix minutes de la boîte noire ; GitHub coupe à six heures
 GIT_MAX_S = 120            # une commande git bloquée par le réseau ne doit pas arrêter la surveillance
 
 
@@ -361,6 +363,7 @@ def sauver_relais(etat, arme, vigie, fin=False):
                        "a_renvoyer": [m for m in A_RENVOYER if not m["palier"]], "muettes": etat.get("muettes", {}),
                        "vu": etat.get("vu", {}), "vigie": vigie.etat(),
                        "krach": etat["krach"].etat(avec_prix=fin) if "krach" in etat else {},
+                       "boite": etat["boite"].etat() if "boite" in etat else {},
                        "jour": etat["jour"], "clotures": etat["clotures"],
                        "signale_b": sorted(etat["signale_b"]), "heure": etat["heure"]}, f)
     except Exception as e:
@@ -396,6 +399,7 @@ def reprendre_relais(etat, arme):
                     signale_b=set(r.get("signale_b", [])), muettes=r.get("muettes", {}))
         A_RENVOYER[:] = r.get("a_renvoyer", [])
     etat["krach"] = krach.Marche(r.get("krach") if recent else None)
+    etat["boite"] = boite_noire.Boite(etat["krach"], r.get("boite"), reveiller)
     vigie = alertes.Vigie(r.get("vigie") if recent else None, lire_json(F_CONTEXTE))
     limite, n = time.time() - 50 * 3600, 0
     for jours in (3, 2, 1, 0):
@@ -488,6 +492,8 @@ def main():
     collectes.compresser()
     pousser("Rattrapage des trous du relevé")  # sans effet s'il n'y avait rien à rattraper
     vigie = reprendre_relais(etat, arme)
+    boite = etat["boite"]
+    boite.start()
     etat["heure"] = derniere_heure_ecrite() or etat["heure"]  # jamais deux lignes pour la même heure
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: ARRET.set())
@@ -497,7 +503,7 @@ def main():
     minute = time.time() // INTERVALLE_S * INTERVALLE_S + (0 if une_fois else INTERVALLE_S)
     erreurs = 0
 
-    while minute < fin and not ARRET.is_set():
+    while (minute < fin or boite.occupee() and minute < fin + PROLONGATION_S) and not ARRET.is_set():
         if ARRET.wait(max(0, minute + DECALAGE_S - time.time())):
             break
         try:
@@ -519,6 +525,7 @@ def main():
     if ARRET.is_set():
         print("Arrêt demandé : enregistrement avant de quitter.", flush=True)
     renvoyer()
+    boite.fermer()
     sauver_relais(etat, arme, vigie, fin=True)
     pousser("Mémoire pour le tour suivant")
     return 0
@@ -623,6 +630,9 @@ def tour(t, paliers, arme, vigie, etat):
             reveiller("Nouvelle alerte : " + ", ".join(a_signaler) + " (voir donnees/alertes.csv)")
         pousser("Alerte " + ", ".join(f"{a.genre} {a.actif}" for a in nouvelles))
     renvoyer()
+    if "boite" in etat and etat["boite"].a_publier:
+        etat["boite"].a_publier = False
+        pousser("Boîte noire d'un effondrement (boite_noire.py)")
 
     # Collectes de marché (carnets Hyperliquid, fortes baisses Kraken) : jamais bloquantes
     suivi = ""
@@ -640,7 +650,7 @@ def tour(t, paliers, arme, vigie, etat):
         rattrapage.tout(ACTIFS, KRAKEN, OKX)
         sauver_relais(etat, arme, vigie)       # si la machine est perdue, le tour suivant repart d'ici
         pousser(f"Prix {heure}")
-        if empreinte_code() != CODE:           # l'enregistrement vient de ramener une nouvelle version du script
+        if empreinte_code() != CODE and not ("boite" in etat and etat["boite"].occupee()):     # l'enregistrement a ramené une nouvelle version du script
             print("Nouvelle version du script : place au tour suivant.", flush=True)
             ARRET.set()
 

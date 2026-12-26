@@ -14,6 +14,7 @@ Chaque minute, pour chaque crypto de Hyperliquid échangée pour plus de 300 000
 Garde-fou : une des cryptos lues ailleurs (Kraken, OKX) doit avoir perdu 2 % de la même façon, sinon c'est Hyperliquid qui se trompe et seul le fil est
 prévenu. Dans les 36 effondrements de 2020 à 2026, la plus tombée de BTC, ETH, SOL, XRP et BNB perdait au moins 3,6 %. Personne ne répond ailleurs : l'alerte
 part quand même.
+Dans les mêmes secondes, `boite_noire.py` enregistre les carnets et les devis.
 Une panne d'ici n'arrête ni le relevé ni les autres alertes. Données publiques de marché uniquement.
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -52,6 +53,7 @@ class Marche:
         self.releves = [tuple(r) for r in e.get("releves", [])]
         self.sonne = {int(n): t for n, t in e.get("sonne", {}).items()}       # niveau -> instant du dernier message
         self.commun = None
+        self.reference = {}             # {crypto: (médiane des 15 derniers relevés, dollars échangés en 24 heures)}, pour boite_noire.py
 
     def etat(self, avec_prix=False):
         """Pour le tour suivant. Les prix (une trentaine de kilo-octets) ne sont écrits qu'à la fin d'un tour, pour que le suivant ne soit pas aveugle huit
@@ -67,6 +69,11 @@ class Marche:
                 r[c] = p / median(avant) - 1
         return r
 
+    def baisse(self, prix):
+        """(baisse commune en %, {crypto: écart}) des `prix` du moment sous la médiane des 15 derniers relevés."""
+        ecarts = {c: float(prix[c]) / m - 1 for c, (m, _) in self.reference.items() if c in prix}
+        return (100 * median(ecarts.values()) if len(ecarts) >= CRYPTOS_MIN else None), ecarts
+
     def examiner(self, t, lus, ailleurs):
         """`lus` : ce que rend `relever` ; `ailleurs` : {actif: prix} de Kraken ou OKX. Rend [] ou [une alerte] de alertes.py."""
         self.releves = [x for x in self.releves if t - 60 * MEDIANE_MIN <= x[0] < t]
@@ -74,6 +81,8 @@ class Marche:
         autres = {a: p for a, p in ailleurs.items() if a in alertes.SEUIL_1H}
         ecarts, chutes = self._ecarts(prix, 1), self._ecarts(autres, 2)
         self.releves.append((t, prix, autres))
+        recents = {c: [x[1][c] for x in self.releves[-MEDIANE_MIN:] if c in x[1]] for c in prix}
+        self.reference = {c: (median(p), lus[c][1]) for c, p in recents.items() if len(p) >= PRESENTS_MIN}
         self.commun = 100 * median(ecarts.values()) if len(ecarts) >= CRYPTOS_MIN else None
         niveau, sonore = next(((n, s) for n, s in NIVEAUX if self.commun is not None and self.commun <= -n), (0, False))
         confirme = not chutes or 100 * min(chutes.values()) <= -AILLEURS
