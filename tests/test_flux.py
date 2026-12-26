@@ -50,6 +50,20 @@ class Flux(unittest.TestCase):
         noms = lambda minute: [t[0] for t in c.taches(minute) if t[0].startswith("carnet_large")]
         self.assertEqual((len(noms(59)), len(noms(4)), noms(0), noms(3)), (26, 26, [], []))
 
+    def test_carnet_juste_apres_l_heure(self):
+        pres = {"bids": [["99400", "1"], ["98400", "1"]], "asks": [["100600", "2"], ["101600", "2"]]}                # montre jusqu'à 1,6 %
+        loin = {"bids": [["99300", "9"], ["90000", "1"]], "asks": [["100700", "9"], ["110000", "1"]]}                  # tranches de 100 dollars
+        with mock.patch.object(c, "lire", lambda url: loin if url.endswith("limit=100&interval=100") else pres):
+            x = c.carnet_pile("gate_comptant")[0]
+        self.assertEqual((x["g"], x["p"], x["achat"], x["vente"]), ("carnet_pile", "gate_comptant", 99400, 100600))
+        self.assertEqual((x["d_achat"], x["d_vente"]), ([99400] + [893700] * 3, [201200] + [906300] * 3))               # 1 % au prix près, le reste par tranches
+        okx = {"data": [{"bids": [["99400", "100"], ["98800", "100"], ["98700", "9"]], "asks": [["100600", "200"], ["101200", "200"], ["101400", "9"]]}]}
+        with mock.patch.object(c, "lire", lambda url: okx):
+            x = c.carnet_pile("okx_contrat")[0]
+        self.assertEqual((x["d_achat"], x["d_vente"]), ([99400, 99400, 198200, None], [201200, 201200, 403600, None]))
+        self.assertEqual([t[0] for t in c.taches(0) if t[0].startswith("carnet")][:3], ["carnet_pile gate_contrat", "carnet_pile gate_comptant", "carnet_pile okx_contrat"])
+        self.assertFalse([t for m in range(1, 60) for t in c.taches(m) if t[0].startswith("carnet_pile")])
+
     def test_liquidations_une_seule_fois(self):
         page = {"data": [{"details": [{"ts": "2", "posSide": "long", "bkPx": "10", "sz": "1"},
                                       {"ts": "1", "posSide": "short", "bkPx": "11", "sz": "2"}]}]}

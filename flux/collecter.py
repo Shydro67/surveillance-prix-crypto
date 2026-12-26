@@ -8,6 +8,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | --- | --- | --- |
 | carnet | 1 min | BTC, ETH, SOL sur 8 places : meilleurs prix, dollars à l'achat et à la vente à 0,1 / 0,5 / 1 / 2 % du milieu |
 | carnet_large | 5 min | BTC et ETH sur 13 places : meilleurs prix, dollars à l'achat et à la vente à 1 / 2 / 3 / 5 % du milieu, une minute avant chaque multiple de 5 |
+| carnet_pile | 1 h | BTC sur 3 places dans les secondes qui suivent l'heure pile : meilleurs prix, dollars à l'achat et à la vente à 1 / 2 / 3 / 5 % du milieu (contrat et comptant de Gate) ou 0,75 / 1 / 1,25 / 1,5 % (contrat d'OKX, qui ne montre pas plus loin). Depuis le 26/12/2026 |
 | contrats | 5 min | Hyperliquid : prix, financement, encours, prime des 40 contrats les plus échangés |
 | liquidations | 1 min | OKX : positions forcées de BTC, ETH, SOL, chacune une seule fois |
 | options | 15 min | Deribit : volatilité attendue selon le prix d'exercice et l'échéance, encours et volumes vente / achat |
@@ -220,6 +221,21 @@ PLACES_LARGES = {"gate_contrat": _gate_contrat, "kraken_contrat": _kraken_contra
 def carnet_large(place, actif):
     achats, ventes = PLACES_LARGES[place](actif)
     return [dict(g="carnet_large", p=place, a=actif, **profondeur(achats, ventes, LARGES))]
+
+
+PILES = {"gate_contrat": LARGES, "gate_comptant": LARGES, "okx_contrat": (0.0075, 0.01, 0.0125, 0.015)}
+
+
+def carnet_pile(place):
+    """Le carnet du BTC juste après l'heure pile : ce qu'un ordre passé à la minute suivante aurait vraiment su."""
+    if place != "gate_comptant":
+        x = profondeur(*PLACES_LARGES[place]("BTC"), PILES[place])
+    else:                                      # 1 000 prix un par un (environ 2 %), puis des tranches de 100 dollars pour voir plus loin
+        x, loin = (profondeur(_paires(d["bids"]), _paires(d["asks"]), LARGES) for d in (
+            lire(f"https://api.gateio.ws/api/v4/spot/order_book?currency_pair=BTC_USDT&limit={n}&interval={pas}") for n, pas in ((1000, 0), (100, 100))))
+        for c in ("d_achat", "d_vente"):
+            x[c] = [b if a is None else a for a, b in zip(x[c], loin[c])]
+    return [dict(g="carnet_pile", p=place, a="BTC", **x)]
 
 
 # --- contrats, liquidations, options -------------------------------------------------------------------------------
@@ -798,6 +814,8 @@ def avis(actif):
 def taches(minute):
     """(nom, fonction, arguments) à faire à cette minute."""
     l = [("prix500", prix500, ()), ("prix500 lighter", prix500_lighter, ())]             # en premier : le prix du début de la minute
+    if minute == 0:
+        l += [(f"carnet_pile {p}", carnet_pile, (p,)) for p in PILES]
     l += [(f"carnet {p} {a}", carnet, (p, a)) for p in PLACES for a in ACTIFS]
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
     l += [("etales", etales, ()), ("parole", parole, ()), ("cow", cow, ()), ("petits", petits, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz")),
