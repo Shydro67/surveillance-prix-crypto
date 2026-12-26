@@ -79,6 +79,22 @@ class Flux(unittest.TestCase):
              for i, (v, p) in enumerate([("3e5", "5"), ("3e5", "-7"), ("1e5", "99"), ("3e5", "1")])]
         self.assertEqual(c.choisir(l), {"perdants": ["1"], "gagnants": ["3", "0"]})
 
+    def test_prix500_lighter(self):
+        def carnet(url, *a, **k):
+            if "orderBookDetails" in url:
+                return {"order_book_details": [{"symbol": x, "market_id": i, "market_type": "perp", "status": "active"} for i, x in enumerate(("BTC", "1000PEPE"))]}
+            if "market_id=0" in url:
+                raise OSError("panne")
+            o = lambda p, q: {"price": str(p), "remaining_base_amount": str(q)}
+            return {"bids": [o(99, 5), o(98, 100)], "asks": [o(101, 1), o(102, 100)]}
+        with mock.patch.object(c, "lire", carnet), mock.patch.dict(c._lighter, heure=0), mock.patch.dict(c._etales, suivis=["BTC", "kPEPE", "INCONNU"]):
+            x = c.prix500_lighter()[0]["x"]                                # un carnet en panne ne fait pas perdre l'autre
+            self.assertEqual(list(x), ["kPEPE"])
+            self.assertEqual((x["kPEPE"][0], x["kPEPE"][1]), (100.0, 98.9899))
+            self.assertAlmostEqual(x["kPEPE"][2], 500 / (1 + 399 / 102), 3)
+        with mock.patch.dict(c._etales, suivis=[]):
+            self.assertEqual(c.prix500_lighter(), [])
+
     def test_ordres_etales(self):
         def o(n, t, a=0, fin=None):
             return {"time": t * 1000, "hash": f"0x{n:012d}" + "0" * 52, "ended": fin,

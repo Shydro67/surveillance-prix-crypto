@@ -27,13 +27,17 @@ enregistrer() {
   echo "Envoi raté : nouvel essai au prochain enregistrement."; return 1
 }
 
+# Seconde source des ordres étalés, à part : si elle tombe ou ne s'installe pas, le relevé principal n'en sait rien.
+(python3 -m pip install --quiet --disable-pip-version-check websockets==17.4 && exec python3 "$code/officiel.py" $((duree - 20)) "$dossier") &
+second=$!
 python3 "$code/collecter.py" "$duree" "$dossier" &
 pid=$!
-trap 'kill -TERM $pid 2>/dev/null' TERM INT
+trap 'kill -TERM $pid $second 2>/dev/null' TERM INT
 n=0
 while kill -0 $pid 2>/dev/null; do
   sleep 10; n=$((n + 1))
   if [ $((n % 180)) -eq 0 ]; then enregistrer || true; fi
 done
 wait $pid; statut=$?
+kill -TERM $second 2>/dev/null; wait $second
 enregistrer && exit $statut

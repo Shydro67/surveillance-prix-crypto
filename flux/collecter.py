@@ -22,6 +22,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | prix1m_petits | 1 min | Même relevé, contrats de 200 000 à 1 000 000 $ par jour (depuis le 26/12/2026) ; leur volume est dans le `v` de prix1m |
 | prix1m_xyz | 1 min | Même chose pour les contrats d'actions, d'indices et de matières premières de la place « xyz » de Hyperliquid, à plus de 10 000 $ par jour (1 000 000 $ avant le 26/12/2026) |
 | prix500 | 1 min | Hyperliquid : contrats qui ont un ordre étalé en cours ou fini depuis moins d'une heure ; milieu du carnet et prix obtenu pour 500 $ à la vente et à l'achat |
+| prix500_lighter | 1 min | Les mêmes contrats et les mêmes 500 $ chez Lighter, qui ne prend aucuns frais ; même unité que chez Hyperliquid (kPEPE : mille jetons) |
 | updown | 2 par min | Polymarket : ce que coûte la hausse ou la baisse de 7 cryptos sur les marchés de 5 et 15 minutes en cours, à la seconde 10 et à la seconde 20 |
 | pots | 1 min | Solana : comptes bruts des paris sportifs partagés, quand ils ont changé (`n` : comptes lus, `x` : adresse, contenu) ; rien avant l'ouverture. Voir pots.py |
 | cotes_foot | 5 min, puis 1 | Polymarket : prix d'achat et de vente des matchs dont un pot va fermer (`x` : match, début, [issue, achat, vente], championnat) |
@@ -297,16 +298,19 @@ _etales = {"noms": [], "vus": {}, "suivis": []}  # vus : numéro -> l'ordre éta
 _parole = {"attente": [], "lus": {}}          # ordres dont il reste à lire le passé du compte ; compte -> (heure de lecture, résultat)
 
 
+def nom_contrat(a, noms):
+    """Nom, dans les relevés, du contrat numéro `a` : jeton au comptant « @107 », place tierce « #110003 »."""
+    return noms[a] if a < len(noms) else f"@{a - 10000}" if 10000 <= a < 100000 else f"#{a}"
+
+
 def tri_etales(ordres, noms, vus, maintenant):
     """Ordres neufs et ordres arrêtés depuis le dernier passage. Au premier passage, les ordres de plus de 15 minutes ne sont pas des nouveautés."""
     premier, neufs, finis = not vus, [], []
     for o in ordres:
         w, numero = o["action"]["twap"], o["hash"][2:14]
         if numero not in vus and (not premier or maintenant - o["time"] / 1000 < 900):
-            a = w["a"]
-            nom = noms[a] if a < len(noms) else f"@{a - 10000}" if 10000 <= a < 100000 else f"#{a}"
             depart = (o["action"].get("details") or {}).get("t")
-            neufs.append([o["time"], nom, 1 if w["b"] else -1, float(w["s"]), w["m"], int(w["r"]), numero]
+            neufs.append([o["time"], nom_contrat(w["a"], noms), 1 if w["b"] else -1, float(w["s"]), w["m"], int(w["r"]), numero]
                          + ([[float(depart["p"]), 1 if depart["a"] else -1]] if depart else []))
         if o.get("ended") and not vus.get(numero):
             finis.append(numero)
@@ -420,6 +424,37 @@ def prix500():
     if _etales["suivis"] and not x:
         raise ValueError("aucun carnet lu")
     return [{"g": "prix500", "x": x}] if x else []
+
+
+LIGHTER = "https://mainnet.zklighter.elliot.ai/api/v1/"
+_lighter = {"heure": 0, "marches": {}}        # sigle -> numéro du marché, relu toutes les heures
+
+
+def carnet500(numero):
+    """[milieu, prix obtenu en vendant 500 $, prix payé en achetant 500 $] chez Lighter ; None si un côté est vide ou illisible."""
+    try:
+        d = lire(f"{LIGHTER}orderBookOrders?market_id={numero}&limit=100", delai=5)
+        achats, ventes = ([(float(o["price"]), float(o["remaining_base_amount"])) for o in d[cote]] for cote in ("bids", "asks"))
+    except Exception:
+        return None
+    return [float(f"{(achats[0][0] + ventes[0][0]) / 2:.6g}"), prix_obtenu(achats, 500), prix_obtenu(ventes, 500)] if achats and ventes else None
+
+
+def prix500_lighter():
+    """Pour vérifier l'essai à blanc joué chez Lighter : ses échanges sont publics le lendemain, pas ses carnets."""
+    if not _etales["suivis"]:
+        return []
+    if time.time() - _lighter["heure"] > 3600:
+        _lighter["marches"] = {m["symbol"]: m["market_id"] for m in lire(LIGHTER + "orderBookDetails")["order_book_details"]
+                               if m["market_type"] == "perp" and m["status"] == "active"}
+        _lighter["heure"] = time.time()
+    numeros = {c: _lighter["marches"].get("1000" + c[1:] if c[0] == "k" and c[1:].isupper() else c) for c in _etales["suivis"]}
+    communs = [c for c, n in numeros.items() if n is not None]
+    with ThreadPoolExecutor(4) as quatre:
+        x = {c: p for c, p in zip(communs, quatre.map(lambda c: carnet500(numeros[c]), communs)) if p}
+    if communs and not x:
+        raise ValueError("aucun carnet lu")
+    return [{"g": "prix500_lighter", "x": x}] if x else []
 
 
 UPDOWN = ("BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "HYPE")
@@ -709,7 +744,7 @@ def avis(actif):
 
 def taches(minute):
     """(nom, fonction, arguments) à faire à cette minute."""
-    l = [("prix500", prix500, ())]             # en premier : le prix du début de la minute
+    l = [("prix500", prix500, ()), ("prix500 lighter", prix500_lighter, ())]             # en premier : le prix du début de la minute
     l += [(f"carnet {p} {a}", carnet, (p, a)) for p in PLACES for a in ACTIFS]
     l += [(f"liquidations {a}", liquidations, (a,)) for a in ACTIFS]
     l += [("etales", etales, ()), ("parole", parole, ()), ("cow", cow, ()), ("petits", petits, ()), ("prix1m", prix1m, (minute % 30 == 0,)), ("prix1m xyz", prix1m, (minute % 30 == 0, "xyz")),
@@ -728,13 +763,13 @@ def taches(minute):
     return l
 
 
-def ecrire(dossier, lignes):
+def ecrire(dossier, lignes, suffixe=".jsonl.gz"):
     """Ajoute les lignes à la fin du fichier de leur heure (un bloc gzip complet à chaque fois, lisible même après une coupure)."""
     par_heure = {}
     for l in lignes:
         par_heure.setdefault(time.strftime("%Y-%m-%d/%H", time.gmtime(l["t"])), []).append(l)
     for h, ls in par_heure.items():
-        chemin = os.path.join(dossier, h + ".jsonl.gz")
+        chemin = os.path.join(dossier, h + suffixe)
         os.makedirs(os.path.dirname(chemin), exist_ok=True)
         with gzip.open(chemin, "at") as f:
             f.writelines(json.dumps(x, separators=(",", ":")) + "\n" for x in ls)
