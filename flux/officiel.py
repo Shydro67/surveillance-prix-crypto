@@ -4,8 +4,9 @@
 
 `etales` (collecter.py) ne tient qu'à un site privé, Hypurrscan. Ici, tout vient de la bourse. Un ordre étalé passe un morceau toutes les
 30 secondes, le premier 2 secondes après son départ (mesuré le 26/12/2026), et ces morceaux sont des échanges publics dont l'empreinte vaut
-zéro. Un morceau qu'aucun ordre connu de ce compte n'explique annonce donc un ordre neuf : une seule question à la bourse (`twapHistory`)
-donne sa taille, sa durée, son départ, et ce que ce compte a fait de ses anciens ordres.
+zéro. Deux morceaux à ce rythme qu'aucun ordre connu de ce compte n'explique annoncent donc un ordre neuf : une seule question à la bourse
+(`twapHistory`) donne sa taille, sa durée, son départ, et ce que ce compte a fait de ses anciens ordres. Un morceau isolé, lui, vient d'un
+ordre à déclenchement ou d'une position liquidée (deux sur trois le 26/12/2026) : il ne coûte rien.
 
 Une ligne JSON par minute, dans DOSSIER/AAAA-MM-JJ/HH.officiel.jsonl.gz (heure UTC), aux formats de collecter.py :
 
@@ -13,7 +14,7 @@ Une ligne JSON par minute, dans DOSSIER/AAAA-MM-JJ/HH.officiel.jsonl.gz (heure U
 | --- | --- |
 | etales | `x` : ordres qui viennent de partir ; `fin` : ordres vus arrêtés avant leur fin prévue |
 | parole | `x` : pour chacun, part de ses anciennes annonces que le même compte a exécutée, et leur nombre |
-| officiel | battement : `morceaux` reçus, `expliques` par un ordre connu, `questions` posées, `attente` en file, `coupures` d'écoute |
+| officiel | battement : `morceaux` reçus, `expliques` par un ordre connu, `questions` posées et leur `poids`, `attente` en file, `coupures` d'écoute, `fautes` |
 
 Deux différences avec `etales` d'Hypurrscan : le numéro est celui de la bourse (« hl » puis twapId), et un ordre qui attend un prix pour partir
 n'apparaît qu'à son départ. Pour rapprocher les deux sources : même contrat, même sens, même taille, même durée, départ à 5 secondes près.
@@ -27,12 +28,14 @@ import signal
 import sys
 import threading
 import time
+import traceback
 
 import collecter
 
 ECOUTE = "wss://api.hyperliquid.xyz/ws"
 VOLUME_MIN = 200_000        # $ par jour : en dessous, le contrat n'est pas écouté
-POIDS_MINUTE = 600          # la bourse accorde 1 200 par minute et par adresse, collecter.py en prend sa part
+POIDS_MINUTE = 400          # la bourse accorde 1 200 par minute et par adresse, collecter.py en prend jusqu'à 800
+POIDS_QUESTION = 120        # au plus : 20, et 1 de plus par tranche de 20 lignes, 2 000 lignes au plus
 PHASE = (500, 9_000)        # ms entre l'heure ronde d'un ordre (départ + 30 s x n) et son morceau
 NEUF = 900                  # secondes : un ordre plus ancien a été noté au tour précédent
 
@@ -71,6 +74,11 @@ class Ordre:
         return abs(phase - 2_000) if PHASE[0] <= phase <= PHASE[1] and ms - self.dernier > 15_000 and ms > self.depart else None
 
 
+def au_rythme(ecart):
+    """Vrai si `ecart` ms séparent deux morceaux d'un même ordre étalé : 30, 60... 150 secondes, à 4 près."""
+    return 26_000 <= ecart <= 154_000 and abs((ecart + 15_000) % 30_000 - 15_000) <= 4_000
+
+
 class Suivi:
     """Reconnaît les ordres derrière les morceaux. Aucun accès réseau : reçoit les morceaux et les réponses, dit quel compte interroger."""
 
@@ -78,7 +86,8 @@ class Suivi:
         self.contrats, self.debut = contrats, debut * 1000
         self.ordres = {}             # numéro -> Ordre en cours
         self.vus = {}                # numéro déjà rangé -> fin prévue
-        self.file = {}               # compte -> importance de la question à poser
+        self.file = {}               # compte à interroger -> importance de la question
+        self.inconnus = {}           # couple (compte, contrat, sens) -> heures de ses morceaux qu'aucun ordre n'explique
         self.dernier = {}            # couple (compte, contrat, sens) -> heure de son dernier morceau
         self.silence = {}            # couple dont les morceaux ne viennent d'aucun ordre étalé -> (heure où redemander, échecs)
         self.prix = {c: p for c, (_, _, p) in contrats.items()}
@@ -110,7 +119,10 @@ class Suivi:
             o.dernier = o.repere = ms
             self.n["expliques"] += 1
         elif ms > self.silence.get(couple, (0, 0))[0]:
-            self._demander(couple[0], prix * taille / self.contrats[contrat][1])
+            avant = [h for h in self.inconnus.get(couple, ()) if h > ms - 154_000]
+            self.inconnus[couple] = avant + [ms]
+            if any(au_rythme(ms - h) for h in avant):
+                self._demander(couple[0], prix * taille / self.contrats[contrat][1])
 
     def _demander(self, compte, importance):
         self.file[compte] = max(self.file.get(compte, 0), importance)
@@ -126,16 +138,17 @@ class Suivi:
                 self._demander(o.couple[0], o.importance)
 
     def suivant(self):
-        """Le compte à interroger maintenant : le plus gros morceau, rapporté à ce qui s'échange sur le contrat."""
+        """(compte, importance) à interroger maintenant : le plus gros morceau, rapporté à ce qui s'échange sur le contrat."""
         compte = max(self.file, key=self.file.get)
-        del self.file[compte]
-        return compte
+        return compte, self.file.pop(compte)
 
     def reponse(self, compte, historique, maintenant, prix):
         """Range la réponse `twapHistory` d'un compte. `prix` : prix du moment, pour les ordres dont rien n'a été exécuté."""
         ms, partis, finis = maintenant * 1000, {}, {}
         for l in historique:
             statut = l["status"]["status"]
+            if "twapId" not in l:                   # avant octobre 2025, la bourse ne numérotait pas ses ordres
+                continue
             if statut == "activated":
                 partis[l["twapId"]] = l["state"]
             elif statut != "waitingForTrigger":     # finished, terminated, error
@@ -173,6 +186,13 @@ class Suivi:
                     echecs = self.silence.get(couple, (0, 0))[1] + 1
                     self.silence[couple] = (ms + (20_000 if echecs == 1 else 600_000), echecs)
 
+    def illisible(self, compte, maintenant):
+        """La réponse sur ce compte n'a pas pu être rangée : la redemander tout de suite donnerait la même faute, et bloquerait la file."""
+        self.n["fautes"] += 1
+        for couple in self.dernier:
+            if couple[0] == compte:
+                self.silence[couple] = (maintenant * 1000 + 600_000, 2)
+
     def coupure(self, maintenant):
         """L'écoute a été coupée : le silence des ordres connus ne veut rien dire."""
         self.n["coupures"] += 1
@@ -184,9 +204,10 @@ class Suivi:
         for d in (self.vus, self.dernier):
             for k in [k for k, v in d.items() if v < maintenant * 1000 - 86_400_000]:
                 del d[k]
+        self.inconnus = {c: h for c, h in self.inconnus.items() if h[-1] > maintenant * 1000 - 154_000}
         r = [{"g": "etales", "x": sorted(self.neufs), "fin": self.finis}] if self.neufs or self.finis else []
         r += [{"g": "parole", "x": self.paroles}] if self.paroles else []
-        r += [{"g": "officiel", **{c: self.n[c] for c in ("morceaux", "expliques", "questions", "coupures")}, "attente": len(self.file)}]
+        r += [{"g": "officiel", **{c: self.n[c] for c in ("morceaux", "expliques", "questions", "poids", "coupures", "fautes")}, "attente": len(self.file)}]
         self._vider()
         return [dict(t=round(maintenant, 1), **l) for l in r]
 
@@ -222,6 +243,27 @@ def marches():
     return table(list(enumerate(metas)), lire({"type": "spotMetaAndAssetCtxs"})), [u["name"] for u in metas[0][0]["universe"]]
 
 
+def question(suivi, prix, lire=collecter.lire):
+    """Pose à la bourse la question la plus importante et range la réponse. `prix` : prix du moment, demandés s'il est vide. Rend le poids de
+    la question ; si la bourse ne répond pas, le compte repassera après les autres."""
+    compte, importance = suivi.suivant()
+    try:
+        if not prix:
+            prix.update(lire(collecter.HL, {"type": "allMids"}))
+        historique = lire(collecter.HL, {"type": "twapHistory", "user": compte})
+    except Exception:
+        suivi.file.setdefault(compte, importance / 4)
+        raise
+    poids = 20 + len(historique) // 20
+    suivi.n.update(questions=1, poids=poids)
+    try:
+        suivi.reponse(compte, historique, time.time(), prix)
+    except Exception as e:
+        suivi.illisible(compte, time.time())
+        print("réponse illisible :", type(e).__name__, "ligne", traceback.extract_tb(e.__traceback__)[-1].lineno, flush=True)     # sans adresse
+    return poids
+
+
 def main(duree, dossier):
     fin, arret, morceaux, tampon = time.time() + duree, threading.Event(), queue.Queue(), []
     signal.signal(signal.SIGTERM, lambda *_: arret.set())
@@ -240,22 +282,17 @@ def main(duree, dossier):
         maintenant = time.time()
         while poids and poids[0][0] < maintenant - 60:
             poids.popleft()
-        if maintenant > attendre and sum(p for _, p in poids) < POIDS_MINUTE and suivi.file:
-            compte = suivi.suivant()
+        if maintenant > attendre and sum(p for _, p in poids) <= POIDS_MINUTE - POIDS_QUESTION and suivi.file:
             try:
-                prix = prix or collecter.lire(collecter.HL, {"type": "allMids"})
-                historique = collecter.lire(collecter.HL, {"type": "twapHistory", "user": compte})
-                poids.append((maintenant, 20 + len(historique) // 20))
-                suivi.n["questions"] += 1
-                suivi.reponse(compte, historique, time.time(), prix)
+                poids.append((maintenant, question(suivi, prix)))
             except Exception as e:
-                suivi.file.setdefault(compte, 0.0)
                 attendre = time.time() + (15 if getattr(e, "code", 0) == 429 else 3)
         if int(maintenant // 60) != minute:
             minute = int(maintenant // 60)
             suivi.muets(maintenant)
             tampon += suivi.lignes(maintenant)
-            prix = {} if minute % 10 == 0 else prix
+            if minute % 10 == 0:
+                prix.clear()
             if maintenant - ecrit > 290:
                 collecter.ecrire(dossier, tampon, ".officiel.jsonl.gz")
                 tampon, ecrit = [], maintenant
