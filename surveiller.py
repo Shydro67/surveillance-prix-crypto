@@ -632,6 +632,7 @@ def tour(t, paliers, arme, vigie, etat):
     renvoyer()
     if "boite" in etat and etat["boite"].a_publier:
         etat["boite"].a_publier = False
+        sauver_relais(etat, arme, vigie)       # avec la revente à enregistrer dans 48 heures
         pousser("Boîte noire d'un effondrement (boite_noire.py)")
 
     # Collectes de marché (carnets Hyperliquid, fortes baisses Kraken) : jamais bloquantes

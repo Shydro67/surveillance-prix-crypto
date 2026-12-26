@@ -26,6 +26,7 @@ d'un tour, les trous des 29 derniers jours sont comblés aussi : une panne de pl
 | Mouvement rapide (15 min ou 1 h, seuils propres à chaque actif) | oui |
 | Chute lente : trois niveaux sous le plus haut des 48 dernières heures | oui |
 | Tout le marché d'un coup : la moitié des cryptos de Hyperliquid perd 8 % en 15 minutes (`krach.py`) | oui, sans son à 6 % |
+| Chute brusque : les mêmes cryptos perdent 2 % en une seule minute (`krach.py`) | non, seulement noté, pour une règle suivie sans argent |
 | USDC ou USDT à plus de 0,5 % du dollar | oui |
 | Hausse lente, désaccord entre Kraken et OKX | non, seulement noté |
 
@@ -44,7 +45,7 @@ cas semblables depuis 2022.
 | `hip3/AAAA-MM-JJ.csv` | Meilleur achat et vente de 24 marchés Hyperliquid ; `.csv.gz` après 30 jours |
 | `chutes/`, `carnets/` | Paires Kraken en forte baisse : écart, volume, profondeur du carnet |
 | `cotations_kraken.csv` | Chaque crypto ou paire qui apparaît chez Kraken, disparaît ou change d'état, à la minute (depuis le 26/12/2026) |
-| `krach/` | Boîte noire de chaque effondrement : carnets toutes les 5 secondes, devis de Jupiter toutes les 10 (depuis le 26/12/2026) ; format en tête de `boite_noire.py`. `essai*` : répétition de la semaine |
+| `krach/` | Boîte noire de chaque effondrement : carnets toutes les 5 secondes, devis de Jupiter toutes les 10 (depuis le 26/12/2026) ; format en tête de `boite_noire.py`. `*_brusque` : chute brusque, une lecture par minute pendant 70 minutes. `essai*` : répétition de la semaine |
 | `rattrapages.csv` | Journal des minutes et heures comblées |
 | `etat_relais.json`, `etat_collectes.json` | Mémoire passée au tour suivant |
 

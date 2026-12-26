@@ -144,7 +144,7 @@ class Pannes(unittest.TestCase):
         self.effondrer(.3, ailleurs=.01)
         self.minutes(2)
         self.assertEqual(self.m.recus, [])
-        self.assertEqual(self.m.reveils, ["Nouvelle alerte : ecart_sources marché (voir donnees/alertes.csv)"])
+        self.assertEqual(self.m.reveils, ["Nouvelle alerte : ecart_sources marché, brusque marché (voir donnees/alertes.csv)"])
         self.effondrer(.3, ailleurs=.05)                                 # les autres places suivent : ce n'était pas une erreur
         self.minutes(1)
         self.assertEqual(len(self.sonneries()), 1)
@@ -159,7 +159,7 @@ class Pannes(unittest.TestCase):
         self.minutes(1)
         self.assertEqual(len(self.sonneries()), 1)
         S.sauver_relais(self.etat, {}, self.vigie)                      # chaque heure : sans les prix, mais l'alerte ne resonnera pas
-        self.assertEqual(S.lire_json(S.F_RELAIS)["krach"], {"sonne": {"8": self.m.t - 60}, "releves": []})
+        self.assertEqual(S.lire_json(S.F_RELAIS)["krach"], {"sonne": {"8": self.m.t - 60, "2": self.m.t - 60}, "releves": []})
 
     def test_hyperliquid_muet(self):
         self.m.muets.add("hyperliquid")

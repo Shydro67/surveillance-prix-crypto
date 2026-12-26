@@ -40,16 +40,18 @@ class Marche:
         return {"outAmount": str(int(q["amount"]) * 2 if q["inputMint"] == B.JLP else int(q["amount"]) // 2), "priceImpactPct": "0", "contextSlot": 7}
 
 
-class BoiteNoire(unittest.TestCase):
+class Invente(unittest.TestCase):
+    BRUSQUES = krach.BRUSQUES
+
     def setUp(self):
         self.m, self.d, self.t, self.reveils = Marche(), tempfile.TemporaryDirectory(), DEBUT, []
         self.avant = B.collectes._json, B.DOSSIER
-        B.collectes._json, B.DOSSIER = self.m.lire, self.d.name
+        B.collectes._json, B.DOSSIER, self.brusques, krach.BRUSQUES = self.m.lire, self.d.name, krach.BRUSQUES, self.BRUSQUES
         self.marche = krach.Marche()
-        self.b = B.Boite(self.marche, {"essai": DEBUT}, self.reveils.append)
+        self.b, self.alertes = B.Boite(self.marche, {"essai": DEBUT}, self.reveils.append), []
 
     def tearDown(self):
-        B.collectes._json, B.DOSSIER = self.avant
+        (B.collectes._json, B.DOSSIER), krach.BRUSQUES = self.avant, self.brusques
         self.b.equipe.shutdown()
         self.d.cleanup()
 
@@ -59,7 +61,7 @@ class BoiteNoire(unittest.TestCase):
             for _ in range(0, secondes, 5):
                 chaque(self.t)
                 if self.t % 60 == 0:
-                    self.marche.examiner(self.t, {c: (p, 5e6 if i % 3 == 0 else 5e5) for i, (c, p) in enumerate(self.m.prix.items())}, {})
+                    self.alertes += self.marche.examiner(self.t, {c: (p, 5e6 if i % 3 == 0 else 5e5) for i, (c, p) in enumerate(self.m.prix.items())}, {})
                 try:
                     self.b.passage(self.t)
                 except urllib.error.HTTPError:
@@ -74,6 +76,16 @@ class BoiteNoire(unittest.TestCase):
     def lire(self, nom):
         with gzip.open(os.path.join(self.d.name, nom), "rt") as f:
             return [json.loads(x) for x in f]
+
+    def relais(self):
+        """Le script passe la main : le tour suivant repart de la mémoire écrite."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.b.fermer(self.t)
+        self.b = B.Boite(self.marche, json.loads(json.dumps(self.b.etat())), self.reveils.append)
+
+
+class Effondrement(Invente):
+    BRUSQUES = (99, 99)                 # les chutes inventées ici prennent moins d'une minute : le second signal a ses propres essais, plus bas
 
     def test_effondrement_en_deux_temps_et_retour(self):
         self.avancer(1200)
@@ -184,6 +196,113 @@ class BoiteNoire(unittest.TestCase):
         nom, = os.listdir(self.d.name)
         self.assertEqual(len([x for x in self.lire(nom) if "carnets" in x]), 24)
         self.assertEqual(self.b.etat()["retours"][0]["recus"]["SOL"], 500 * 10 ** 6)
+
+
+class ChuteBrusque(Invente):
+    def baisser(self, part):
+        for c in CRYPTOS:
+            self.m.prix[c] *= 1 - part
+
+    def genres(self):
+        return [a.genre for a in self.alertes]
+
+    def test_signal_enregistrement_et_revente(self):
+        self.avancer(900)
+        self.m.prix["C4"] = 90                                               # déjà tombée depuis quelques minutes : la première du panier
+        self.avancer(120)
+        self.baisser(.03)
+        signal = self.t
+        self.avancer(4500)
+        a, = self.alertes
+        self.assertEqual((a.genre, a.telephone, a.urgence), ("brusque", False, False))
+        self.assertIn("Tout le marché a perdu 3,0 % en une minute (la moitié des 38 cryptos suivies", a.texte)
+        self.assertIn("en 15 minutes : C4 −12,7 %, C1 −3,0 %, ", a.texte)
+        self.assertEqual(a.texte.count("%, ") + 1, 10)
+        nom, = os.listdir(self.d.name)
+        self.assertTrue(nom.endswith("_brusque.jsonl.gz"))
+        lues = [x for x in self.lire(nom) if "carnets" in x]
+        self.assertEqual((lues[0]["t"], len(lues)), (signal, 71))            # une par minute pendant 70 minutes
+        self.assertEqual({y["t"] - x["t"] for x, y in zip(lues, lues[1:])}, {60})
+        self.assertEqual(len(lues[0]["carnets"]), 20)
+        self.assertTrue({c for i, c in enumerate(CRYPTOS) if i % 3 == 0} <= set(lues[0]["carnets"]))                   # le panier et les plus échangées
+        self.assertEqual(set(lues[0]["devis"]), set(SOLANA[:5]) | {"SOL", "USDC"})
+        retour, = self.b.retours
+        self.assertEqual((retour["quand"], retour["recus"]["SOL"]), (signal + 48 * 3600, 500 * 10 ** 6))
+        self.assertEqual(self.reveils, [])
+
+    def test_une_fois_par_48_heures_et_jamais_sans_la_minute_d_avant(self):
+        self.avancer(900)
+        self.baisser(.03)
+        self.avancer(4500)
+        self.baisser(.03)
+        self.avancer(900)
+        self.assertEqual((self.genres(), len(os.listdir(self.d.name))), (["brusque"], 1))
+        self.marche.sonne, self.b.sonne = {}, {}
+        self.t += 120                                                        # deux minutes pas relevées : la chute a pu être lente
+        self.baisser(.03)
+        self.avancer(300)
+        self.assertEqual((self.genres(), self.b.prises), (["brusque"], []))
+
+    def test_petite_chute_enregistree_sans_alerte_puis_plus_forte(self):
+        self.avancer(900)
+        self.baisser(.016)
+        self.avancer(600)
+        self.assertEqual((self.alertes, len(self.b.prises)), ([], 1))
+        self.baisser(.025)
+        signal = self.t
+        self.avancer(4300)
+        self.assertEqual(self.genres(), ["brusque"])
+        lignes = self.lire(*os.listdir(self.d.name))
+        self.assertEqual([x["signal"] for x in lignes if "signal" in x], [1.5, 2])
+        self.assertEqual(lignes[-1]["t"], signal + 70 * 60)
+
+    def test_le_tour_suivant_continue(self):
+        for coupures, reventes in (((300, 1800), 1), ((1500,), 1)):          # avant l'achat, puis après
+            self.avancer(900)
+            self.marche.sonne, self.b.sonne = {}, {}
+            self.baisser(.03)
+            signal, faites = self.t, 0
+            for s in coupures:
+                self.avancer(s - faites)
+                faites = s
+                self.assertFalse(self.b.occupee())
+                self.relais()
+            self.avancer(4500 - faites)
+            noms = sorted(os.listdir(self.d.name), key=len)
+            self.assertEqual([n.count("_suite") for n in noms], list(range(len(coupures) + 1)))
+            lues = [x["t"] for n in noms for x in self.lire(n) if "carnets" in x]
+            self.assertEqual((lues[0], lues[-1]), (signal, signal + 4200))
+            self.assertEqual(len(set(t // 60 for t in lues)), 71)
+            self.assertEqual([(r["quand"], r["recus"]["SOL"]) for r in self.b.retours], [(signal + 48 * 3600, 500 * 10 ** 6)] * reventes)
+            for n in noms:
+                os.remove(os.path.join(self.d.name, n))
+            self.b.retours = []
+
+    def test_machine_perdue_au_milieu(self):
+        self.avancer(900)
+        self.baisser(.03)
+        signal = self.t
+        self.avancer(700)
+        horloge, B.time.time = B.time.time, lambda: self.t
+        try:
+            memoire = json.loads(json.dumps(self.b.etat()))                  # enregistrée à l'heure pile, avant la perte
+        finally:
+            B.time.time = horloge
+        self.assertEqual(len([x for n in os.listdir(self.d.name) for x in self.lire(n) if "carnets" in x]), 9)
+        self.b = B.Boite(self.marche, memoire, self.reveils.append)
+        self.avancer(4000)
+        lignes = self.lire(max(os.listdir(self.d.name), key=len))
+        self.assertEqual((lignes[0]["t"], lignes[-1]["t"]), (signal + 700, signal + 4180))
+
+    def test_effondrement_et_chute_brusque_ensemble(self):
+        self.avancer(900)
+        self.baisser(.10)
+        self.avancer(4500)
+        self.assertEqual(self.genres(), ["krach", "brusque"])
+        noms = sorted(os.listdir(self.d.name), key=len)
+        self.assertEqual([n[15:] for n in noms], [".jsonl.gz", "_brusque.jsonl.gz"])
+        self.assertEqual([len([x for x in self.lire(n) if "carnets" in x]) for n in noms], [121, 71])
+        self.assertEqual(sorted(r["nom"][15:] for r in self.b.retours), ["_48h", "_brusque_48h"])
 
 
 if __name__ == "__main__":

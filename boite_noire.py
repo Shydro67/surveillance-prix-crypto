@@ -12,7 +12,11 @@ seules les cinq dernières minutes sont gardées en mémoire. Dès que la baisse
 Quarante-huit heures après, une fois par minute pendant dix minutes : les mêmes carnets, et les devis dans l'autre sens pour les quantités reçues une minute après
 le signal. Chaque semaine, une répétition d'une minute en marché calme (`essai.jsonl.gz`) vérifie que tout s'écrit ; le fil est prévenu sinon.
 
-donnees/krach/<date>_<heure UTC>.jsonl.gz, puis <même nom>_48h.jsonl.gz. Une ligne JSON par lecture :
+Une chute brusque (1,5 % en une minute, puis de nouveau à 2 %) est enregistrée plus lentement, pour une règle qui achète dix minutes après : une lecture par
+minute pendant 70 minutes, le carnet des dix cryptos que cette règle achèterait et des dix plus échangées, les mêmes devis. Revente 48 heures après, pour les
+quantités reçues dix minutes après le signal. Si le script passe la main au milieu, le tour suivant continue dans un fichier `…_suite`.
+
+donnees/krach/<date>_<heure UTC>.jsonl.gz (`…_brusque` pour une chute brusque), puis <même nom>_48h.jsonl.gz. Une ligne JSON par lecture :
   {"signal": 6, "t": …, "reference": {crypto: médiane des 15 minutes d'avant}, "volumes": {crypto: dollars en 24 h}}      à chaque seuil franchi
   {"t": instant, "commun": baisse commune en %, "prix": {crypto: milieu},
    "carnets": {crypto: [heure de la bourse en ms, [[prix, taille], …] des acheteurs, [[prix, taille], …] des vendeurs]},
@@ -33,10 +37,11 @@ import krach
 
 DOSSIER = os.path.join(collectes.ICI, "donnees", "krach")
 HL = "https://api.hyperliquid.xyz/info"
-PAS_S, DEVIS_S, DUREE_S = 5, 10, 600
-RETOUR_APRES_S, RETOUR_PAS_S = 48 * 3600, 60
+PAS_S, DEVIS_S, DUREE_S, ACHAT_S = 5, 10, 600, 60                         # effondrement ; dernière valeur : secondes entre le signal et l'achat
+LENT_S, DUREE_LENTE_S, ACHAT_LENT_S = 60, 70 * 60, 600                    # chute brusque, et revente
+RETOUR_APRES_S = 48 * 3600
 AVANT = 60                              # lectures gardées d'avance : cinq minutes
-CRYPTOS, CRYPTOS_MAX, ACHETEES, JETONS_LUS = 20, 24, 10, 5
+CRYPTOS, CRYPTOS_MAX, JETONS_LUS = 20, 24, 5
 ESSAI_TOUS_LES_S = 7 * 86400
 DELAI = 4                               # secondes : une réponse plus lente ne sert plus à rien
 MISE = 1000                             # dollars
@@ -79,9 +84,10 @@ def _jlp_pour(dollars):
 class Prise:
     """Un enregistrement : quelles cryptos, quels échanges, à quelle cadence, dans quel fichier."""
 
-    def __init__(self, nom, pas, fin, cryptos=(), echanges=None):
+    def __init__(self, nom, pas, fin, cryptos=(), echanges=None, signal=None, achat=ACHAT_S):
         self.nom, self.pas, self.fin, self.cryptos, self.echanges = nom, pas, fin, list(cryptos), echanges or {}
-        self.lignes, self.signal, self.prochaine, self.prochain_devis = [], None, 0, 0
+        self.signal, self.achat = signal, achat                    # instant du signal, si une revente est à prévoir ; secondes entre lui et l'achat
+        self.lignes, self.prochaine, self.prochain_devis = [], 0, 0
         self.attendus = self.obtenus = 0
 
     def lire(self, t, ligne, equipe):
@@ -108,13 +114,18 @@ class Prise:
         os.replace(chemin + ".tmp", chemin)
 
     def recus(self):
-        """{jeton: quantité reçue par le devis le plus proche d'une minute après le signal}"""
+        """{jeton: quantité reçue par le devis le plus proche de l'achat}"""
         r = {}
         for j in self.echanges:
-            d = [(abs(x["t"] - self.signal - 60), x["devis"][j]["recu"]) for x in self.lignes if isinstance(x.get("devis", {}).get(j), dict)]
+            d = [(abs(x["t"] - self.signal - self.achat), x["devis"][j]["recu"]) for x in self.lignes if isinstance(x.get("devis", {}).get(j), dict)]
             if d:
                 r[j] = min(d)[1]
         return r
+
+    def suite(self, t):
+        """Ce qu'il reste à enregistrer, pour le tour suivant. La revente est prévue par la partie qui contient l'achat."""
+        return {"nom": self.nom + "_suite", "quand": 0, "fin": self.fin, "cryptos": self.cryptos, "echanges": self.echanges,
+                "signal": self.signal if self.signal and t < self.signal + self.achat else None, "achat": self.achat}
 
 
 class Boite(threading.Thread):
@@ -124,17 +135,17 @@ class Boite(threading.Thread):
         super().__init__(daemon=True)
         e = etat or {}
         self.marche, self.prevenir = marche, prevenir
-        self.sonne = {int(n): t for n, t in e.get("sonne", {}).items()}         # seuil -> instant du dernier enregistrement
+        self.sonne = {float(n): t for n, t in e.get("sonne", {}).items()}       # seuil -> instant du dernier enregistrement
         self.retours, self.essai = e.get("retours", []), e.get("essai", 0)      # prises à faire 48 heures après ; dernière répétition
         self.avant, self.prises, self.equipe = deque(maxlen=AVANT), [], ThreadPoolExecutor(12)
         self.a_publier, self.fini, self.panne, self.verrou = False, False, None, threading.Lock()
 
     def etat(self):
-        return {"sonne": self.sonne, "retours": self.retours, "essai": self.essai}
+        return {"sonne": self.sonne, "retours": self.retours + [p.suite(time.time()) for p in list(self.prises) if p.pas == LENT_S], "essai": self.essai}
 
     def occupee(self):
-        """Une prise est en cours : le script attend sa fin avant de laisser la place au tour suivant."""
-        return bool(self.prises)
+        """Une prise rapide est en cours : le script attend sa fin avant de laisser la place au tour suivant. Une prise lente, elle, sera continuée."""
+        return any(p.pas < LENT_S for p in list(self.prises))
 
     def run(self):
         while not self.fini:
@@ -153,18 +164,26 @@ class Boite(threading.Thread):
     def passage(self, t):
         for r in [r for r in self.retours if r["quand"] <= t]:
             self.retours.remove(r)
-            self.prises.append(Prise(r["nom"], RETOUR_PAS_S if r["nom"] != "essai_48h" else PAS_S, t + r["duree"], r["cryptos"],
-                                     {j: ({**JETONS, **TOUJOURS}[j], JLP, n) for j, n in r["recus"].items()}))
+            if "fin" not in r:
+                self.prises.append(Prise(r["nom"], LENT_S if r["nom"] != "essai_48h" else PAS_S, t + r["duree"], r["cryptos"],
+                                         {j: ({**JETONS, **TOUJOURS}[j], JLP, n) for j, n in r["recus"].items()}))
+            elif r["fin"] > t:
+                self.prises.append(Prise(r["nom"], LENT_S, r["fin"], r["cryptos"], r["echanges"], r["signal"], r["achat"]))
         try:
             prix = collectes._json(HL, {"type": "allMids"}, DELAI)
             commun, ecarts = self.marche.baisse(prix)
+            nom, brusque = time.strftime("%Y-%m-%d_%H%M", time.gmtime(t)), self.marche.brusque
             niveau = next((n for n, _ in krach.NIVEAUX if commun is not None and commun <= -n), 0)
+            chute = next((n for n in krach.BRUSQUES if brusque and t - brusque[0] < 120 and brusque[1] <= -n), 0)
             if niveau and not any(t - quand < krach.PAUSE_S for n, quand in self.sonne.items() if n >= niveau):
                 self.sonne[niveau] = t
-                self._ouvrir(t, niveau, ecarts, time.strftime("%Y-%m-%d_%H%M", time.gmtime(t)), DUREE_S)
-            elif t - self.essai > ESSAI_TOUS_LES_S and not self.prises and commun is not None:
+                self._ouvrir(t, niveau, ecarts, Prise(nom, PAS_S, t + DUREE_S))
+            if chute and not any(t - quand < krach.PAUSE_S for n, quand in self.sonne.items() if n in krach.BRUSQUES and n >= chute):
+                self.sonne[chute] = t
+                self._ouvrir(t, chute, ecarts, Prise(nom + "_brusque", LENT_S, t + DUREE_LENTE_S, brusque[2], achat=ACHAT_LENT_S))
+            if t - self.essai > ESSAI_TOUS_LES_S and not self.prises and commun is not None:
                 self.essai = t
-                self._ouvrir(t, 0, ecarts, "essai", 60)
+                self._ouvrir(t, 0, ecarts, Prise("essai", PAS_S, t + 60))
             ligne = {"t": round(t, 1), "commun": commun and round(commun, 3), "prix": {c: prix[c] for c in ecarts}}
             self.avant.append(ligne)
         except Exception:
@@ -174,45 +193,52 @@ class Boite(threading.Thread):
         for p in list(self.prises):
             if t >= p.prochaine:
                 p.lire(t, ligne, self.equipe)
+                if p.pas == LENT_S and p.attendus and len(p.lignes) % 10 == 0:      # si la machine est perdue, ce qui est écrit ne l'est pas
+                    p.ecrire()
             if t >= p.fin:
                 self._finir(p)
 
-    def _ouvrir(self, t, niveau, ecarts, nom, duree):
-        """Nouvelle prise, ou suite de celle en cours quand la chute s'aggrave."""
+    def _ouvrir(self, t, niveau, ecarts, p):
+        """Commence la prise `p`, ou prolonge celle du même genre déjà en cours quand la chute s'aggrave."""
         volume = {c: v for c, (_, v) in self.marche.reference.items()}
-        pires = sorted(ecarts, key=ecarts.get)
-        choix = [c for c in pires if volume.get(c, 0) > krach.VOLUME_LISTE][:ACHETEES]
-        p = next((p for p in self.prises if p.signal and p.nom != "essai"), None)
-        if not p or not niveau:
-            p = Prise(nom, PAS_S, 0)
+        pires, grosses = sorted(ecarts, key=ecarts.get), [c for c in sorted(volume, key=volume.get, reverse=True) if c not in krach.JAMAIS]
+        choix = p.cryptos or [c for c in pires if volume.get(c, 0) > krach.VOLUME_LISTE][:krach.ACHETEES]        # ce que l'essai achèterait
+        autres = [c for c in (grosses if p.cryptos else pires) if c not in choix][:CRYPTOS - len(choix)]
+        en_cours = next((q for q in self.prises if q.signal and q.pas == p.pas and not q.nom.startswith("essai")), None)
+        if en_cours and niveau:
+            en_cours.fin, autres, p = p.fin, en_cours.cryptos, en_cours
+        else:
             p.lignes = list(self.avant)
             self.prises.append(p)
-        p.signal, p.fin = t, t + duree
+        p.signal, p.cryptos = t, list(dict.fromkeys(choix + autres))[:CRYPTOS_MAX]
         p.lignes.append({"signal": niveau, "t": round(t, 1), "reference": {c: m for c, (m, _) in self.marche.reference.items()}, "volumes": volume})
-        p.cryptos = list(dict.fromkeys(choix + (p.cryptos or [c for c in pires if c not in choix][:CRYPTOS - len(choix)])))[:CRYPTOS_MAX]
         combien = _jlp_pour(MISE)
         p.echanges.update({j: (JLP, a, combien) for j, a in {**{c: JETONS[c] for c in [c for c in pires if c in JETONS][:JETONS_LUS]}, **TOUJOURS}.items()
                            if j not in p.echanges})
-        print(f"Boîte noire : {'répétition' if not niveau else f'baisse commune de {niveau} %'}, {len(p.cryptos)} carnets et {len(p.echanges)} devis suivis.", flush=True)
+        print(f"Boîte noire : {f'signal à {niveau} %' if niveau else 'répétition'}, {len(p.cryptos)} carnets et {len(p.echanges)} devis suivis ({p.nom}).", flush=True)
 
-    def _finir(self, p):
+    def _finir(self, p, t=None):
+        """`t` : instant où le tour s'arrête et passe la main. Une prise lente est alors continuée par le tour suivant."""
         self.prises.remove(p)
-        essai = p.nom.startswith("essai")
-        if p.signal:
+        essai, coupee = p.nom.startswith("essai"), t is not None and p.pas == LENT_S and p.fin - t > LENT_S
+        revente = p.signal and not (coupee and t < p.signal + p.achat)
+        if coupee:
+            self.retours.append(p.suite(t))
+        if revente:
             self.retours.append({"nom": p.nom + "_48h", "quand": p.signal + (120 if essai else RETOUR_APRES_S), "duree": 15 if essai else DUREE_S,
                                  "cryptos": p.cryptos, "recus": p.recus()})
         p.ecrire()
         self.a_publier = True
         print(f"Boîte noire : {p.nom} écrit, {p.obtenus} réponses sur {p.attendus}.", flush=True)
-        if p.obtenus < .8 * p.attendus or not p.attendus or p.signal and not self.retours[-1]["recus"]:
+        if p.obtenus < .8 * p.attendus or not p.attendus and not coupee or revente and not self.retours[-1]["recus"]:
             self.prevenir(f"Boîte noire des effondrements (boite_noire.py) : {p.obtenus} réponses seulement sur {p.attendus} pour {p.nom}.")
 
-    def fermer(self):
+    def fermer(self, t=None):
         """Fin du tour : écrit ce qui est déjà enregistré."""
         with self.verrou:
             self.fini = True
             for p in list(self.prises):
-                self._finir(p)
+                self._finir(p, t or time.time())
 
 
 if __name__ == "__main__":                                 # répétition d'une minute ici même, puis son retour : python3 boite_noire.py
