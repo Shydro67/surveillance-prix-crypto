@@ -1,0 +1,42 @@
+name: Relance de la surveillance
+
+# Un tour de surveillance qui s'arrête sans passer le relais (machine perdue par GitHub, erreur) est remplacé aussitôt.
+# Le 25/12/2026, il a fallu attendre le filet horaire de surveiller.yml, que GitHub ne déclenche en réalité que quatre fois
+# par jour environ : 50 minutes de plus sans surveillance. Ce passage ne touche ni au script ni aux alertes.
+on:
+  workflow_run:
+    workflows: ["Surveillance des prix"]
+    types: [completed]
+  schedule:
+    - cron: "7,22,37,52 * * * *"     # filet de plus, au cas où l'événement ci-dessus manquerait
+  workflow_dispatch:
+    inputs:
+      passage:
+        description: "Passage à vérifier (changer seulement pour un essai)"
+        default: surveiller.yml
+
+permissions:
+  actions: write
+
+concurrency:
+  group: relance
+  cancel-in-progress: false
+
+jobs:
+  relancer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PASSAGES: repos/${{ github.repository }}/actions/workflows/${{ inputs.passage || 'surveiller.yml' }}
+    steps:
+      - name: Lancer un tour si aucun n'est en marche ni en attente
+        run: |
+          # trois regards à dix secondes d'écart : au moment du relais, le tour suivant met quelques secondes à apparaître
+          for essai in 1 2 3; do
+            vivants=$(gh api "$PASSAGES/runs?per_page=20" --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+            if [ "$vivants" -gt 0 ]; then echo "La surveillance tourne ($vivants passage en marche ou en attente)."; exit 0; fi
+            sleep 10
+          done
+          gh api -X POST "$PASSAGES/dispatches" -f ref="${{ github.ref_name }}"
+          echo "::warning::Aucun tour en marche : un nouveau vient d'être lancé."
