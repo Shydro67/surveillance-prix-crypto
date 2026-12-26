@@ -51,6 +51,13 @@ class Annonces(unittest.TestCase):
         self.assertEqual([(x["usd"], x["mini"], x["sigle"], x["sortie"]) for x in r], [(50000, 3, "PETIT", 60000)])
         self.assertNotIn("quantite", r[0])
 
+    def test_petits_a_part(self):
+        """Un achat est suivi dans un seul des deux dossiers, jamais dans les deux."""
+        noms = {"Ethereum" + USDC: ["USDC", 6], "Ethereum" + JETON: ["PETIT", 18]}
+        plans = [{**s.plan_cow(journal_cow()), "quantite": x * 10 ** 6} for x in (1_999, 2_000, 19_999, 20_000, 50_000)]
+        gros, petits = ([x["usd"] for x in s.retenir("Ethereum", [dict(p) for p in plans], noms, q)] for q in (False, True))
+        self.assertEqual((gros, petits), ([20000, 50000], [2000, 19999]))
+
 
 class Chaine(unittest.TestCase):
     def test_bloc_a_quand_la_duree_d_un_bloc_change(self):

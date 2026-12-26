@@ -55,6 +55,8 @@ toutes les 30 minutes dans la branche `donnees-flux` (un fichier `.jsonl.gz` par
 `achats/suivre.py` suit, sans argent, les gros achats de petits jetons annoncés d'avance sur Ethereum, Base, Arbitrum, Gnosis et
 BNB Chain : ce qu'on en sait cinq minutes après l'annonce, puis ce qu'un achat simulé de 1 000 $ a rapporté à la fin prévue. Tout
 se lit sur les chaînes, sans compte. Il tourne par `achats.yml` toutes les deux heures et écrit dans la branche `donnees-achats`.
+Depuis le 26/12/2026, les achats de 2 000 à 20 000 $ sur Ethereum sont suivis à part, dans le dossier `petits/` de la même branche : la règle des
+gros achats, scellée, ne change pas.
 
 Essais sans Internet : `python3 -m unittest discover tests` et `node --test "cloudflare/tests/*.test.mjs"` (Node 22 ou plus).
 
