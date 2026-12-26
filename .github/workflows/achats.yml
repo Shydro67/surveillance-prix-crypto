@@ -36,6 +36,7 @@ jobs:
             git worktree add -q --orphan -b donnees-achats "$donnees"
           fi
           python3 -u achats/suivre.py "$donnees"
+          python3 -u achats/suivre.py "$donnees/petits" petits || echo "Petits achats : repris au prochain passage"
           cd "$donnees"
           git add -A
           git diff --cached --quiet && exit 0

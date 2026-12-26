@@ -59,6 +59,8 @@ dont `collecter.py` dépend. Il écrit dans `HH.officiel.jsonl.gz`. S'il tombe, 
 `achats/suivre.py` suit, sans argent, les gros achats de petits jetons annoncés d'avance sur Ethereum, Base, Arbitrum, Gnosis et
 BNB Chain : ce qu'on en sait cinq minutes après l'annonce, puis ce qu'un achat simulé de 1 000 $ a rapporté à la fin prévue. Tout
 se lit sur les chaînes, sans compte. Il tourne par `achats.yml` toutes les deux heures et écrit dans la branche `donnees-achats`.
+Depuis le 26/12/2026, les achats de 2 000 à 20 000 $ sur Ethereum sont suivis à part, dans le dossier `petits/` de la même branche : la règle des
+gros achats, scellée, ne change pas.
 
 Essais sans Internet : `python3 -m unittest discover tests` et `node --test "cloudflare/tests/*.test.mjs"` (Node 22 ou plus).
 
@@ -96,3 +98,8 @@ Les réglages sensibles (jetons, canal, paliers) sont dans les Secrets du dépô
 
 `carnets_5_15/enregistrer.py`, lancé à la main par `.github/workflows/carnets_5_15.yml`, note chaque seconde les carnets
 publics des tours « up or down » de sept cryptos. Lecture seule, sans clé. Les fichiers sont joints aux passages, 30 jours.
+
+## Carnets des actions en jetons (relevé temporaire, 28 au 31/12/2026)
+
+`carnets_jetons/enregistrer.py`, lancé par `.github/workflows/carnets_jetons.yml`, note en direct les trois premiers prix de chaque côté et
+chaque échange de 56 actions et fonds en jetons chez Kraken. Lecture seule, sans clé. Fichiers joints aux passages, 60 jours.
