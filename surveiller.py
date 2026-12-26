@@ -14,6 +14,11 @@ Depuis le 22/12/2026 :
 - relevé calé sur l'horloge (3 s après chaque minute pleine) : plus de minute sautée ni écrite deux fois ;
 - alertes dans alertes.py : chutes lentes sur 48 h, une seule notification par vague, contexte chiffré ;
 - arrêt propre : un tour interrompu enregistre ses données avant de s'arrêter.
+Depuis le 26/12/2026, pour qu'aucune panne ne fasse perdre une alerte (essais : tests/test_pannes.py) :
+- un message que ntfy refuse est retenté à chaque minute, puis au tour suivant ;
+- Kraken et OKX en désaccord : Binance départage, et le prix du milieu des trois sert aux alertes ;
+- une erreur d'écriture ou un réseau bloqué n'arrête plus les alertes, et une erreur qui dure prévient le téléphone ;
+- une source muette depuis une heure réveille le fil ; la mémoire du tour est enregistrée chaque heure.
 
 Réglages secrets (GitHub Secrets, jamais dans ce fichier) :
   NTFY_TOKEN  jeton ntfy
@@ -32,6 +37,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -58,6 +64,8 @@ KRAKEN = {
 OKX = {"BTC": "BTC-USDT", "ETH": "ETH-USDT", "SOL": "SOL-USDT", "BNB": "BNB-USDT", "XRP": "XRP-USDT",
        "HYPE": "HYPE-USDT", "JUP": "JUP-USDT", "USDC": "USDC-USDT", "USDT": "USDT-USD"}
 ACTIFS_OKX = list(OKX)
+# Troisième source, lue seulement quand les deux premières se contredisent : Binance (paires en USDT)
+BINANCE = ("BTC", "ETH", "SOL", "BNB", "XRP", "HYPE", "JUP")
 JLP_MINT = "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4"
 COINGECKO = {"JLP": "jupiter-perpetuals-liquidity-provider-token", "BNB": "binancecoin",
              "HYPE": "hyperliquid", "JUP": "jupiter-exchange-solana"}
@@ -68,6 +76,8 @@ INTERVALLE_S = 60
 DECALAGE_S = 3     # le relevé d'une minute part 3 s après la minute pleine
 ARRET = threading.Event()
 DERNIER_JLP = None
+JLP_SANS_AVIS = 0      # relevés de suite où le JLP saute de plus de 2 % sans que CoinGecko réponde
+JLP_SANS_AVIS_MAX = 5  # au cinquième, le prix de Jupiter est cru : un krach du JLP ne doit pas passer pour une erreur de relevé
 DUREE_MAX_MIN = int(os.environ.get("DUREE_MAX_MIN", "340"))
 # Enregistre dans le dépôt sur GitHub Actions, ou sur une machine allumée 24 h/24 (ENREGISTRER=1) ; pas pendant un essai.
 EN_SERVICE = os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("ENREGISTRER") == "1"
@@ -80,6 +90,12 @@ F_RATTRAPAGES = os.path.join(ICI, "donnees", "rattrapages.csv")
 F_RELAIS = os.path.join(ICI, "donnees", "etat_relais.json")
 F_CONTEXTE = os.path.join(ICI, "contexte_alertes.json")
 RELAIS_MAX_H = 24   # mémoire des alertes reprise si le tour précédent s'est arrêté il y a moins de 24 h
+A_RENVOYER = []            # messages que ntfy a refusés, retentés à chaque minute : t, texte, priorite, palier
+RENVOI_MAX_S = 6 * 3600    # au-delà, un message en retard n'apprend plus rien
+PRIORITES = ("min", "low", "default", "high", "urgent")
+MUETTE_MIN = 60            # une source muette depuis une heure réveille le fil, sans téléphone
+ERREURS_MAX = 5            # erreurs de suite dans la boucle avant de prévenir le téléphone
+GIT_MAX_S = 120            # une commande git bloquée par le réseau ne doit pas arrêter la surveillance
 
 
 def maintenant():
@@ -94,6 +110,7 @@ def get_json(url, timeout=15):
 
 PRIX_OKX = {}     # dernier relevé OKX (en dollars), vide si OKX n'a pas répondu
 DE_SECOURS = set()  # actifs dont le prix principal vient d'OKX à ce relevé
+MUETTES = set()     # sources qui n'ont pas répondu à ce relevé
 
 
 def relever_okx(usdt_kraken=None):
@@ -121,6 +138,7 @@ def relever():
     global PRIX_OKX, DE_SECOURS
     prix = {}
     PRIX_OKX, DE_SECOURS = {}, set()
+    MUETTES.clear()
     try:
         pairs = ",".join(p for p, _ in KRAKEN.values())
         d = get_json(f"https://api.kraken.com/0/public/Ticker?pair={pairs}")
@@ -132,6 +150,8 @@ def relever():
                     break
     except Exception as e:
         print("Kraken en panne :", e, flush=True)
+    if any(a not in prix for a in KRAKEN):
+        MUETTES.add("Kraken")
     try:
         PRIX_OKX = relever_okx(prix.get("USDT"))
         for a, v in PRIX_OKX.items():
@@ -142,25 +162,31 @@ def relever():
             print("Prix de secours OKX :", " ".join(sorted(DE_SECOURS)), flush=True)
     except Exception as e:
         print("OKX en panne :", e, flush=True)
+    if not PRIX_OKX:
+        MUETTES.add("OKX")
     try:
         d = get_json(f"https://lite-api.jup.ag/price/v3?ids={JLP_MINT}")
         prix["JLP"] = float(d[JLP_MINT]["usdPrice"])
     except Exception as e:
         print("Jupiter en panne :", e, flush=True)
+        MUETTES.add("Jupiter")
     # Contrôle croisé : un prix Jupiter aberrant (relevé isolé faux) est écarté
-    global DERNIER_JLP
+    global DERNIER_JLP, JLP_SANS_AVIS
     if "JLP" in prix and DERNIER_JLP and abs(prix["JLP"] / DERNIER_JLP - 1) > 0.02:
         try:
             cg = float(get_json("https://api.coingecko.com/api/v3/simple/price?ids="
                                 + COINGECKO["JLP"] + "&vs_currencies=usd")[COINGECKO["JLP"]]["usd"])
+            JLP_SANS_AVIS = 0
             if abs(prix["JLP"] / cg - 1) > 0.02:
                 print("JLP Jupiter écarté (désaccord avec CoinGecko)", flush=True)
                 del prix["JLP"]
         except Exception as e:
-            print("Contrôle JLP impossible, relevé écarté :", e, flush=True)
-            del prix["JLP"]
+            JLP_SANS_AVIS += 1
+            if JLP_SANS_AVIS < JLP_SANS_AVIS_MAX:
+                print("Contrôle JLP impossible, relevé écarté :", e, flush=True)
+                del prix["JLP"]
     if "JLP" in prix:
-        DERNIER_JLP = prix["JLP"]
+        DERNIER_JLP, JLP_SANS_AVIS = prix["JLP"], 0
     manquants = [a for a in COINGECKO if a not in prix]
     if manquants:
         try:
@@ -172,6 +198,27 @@ def relever():
         except Exception as e:
             print("CoinGecko en panne :", e, flush=True)
     return prix
+
+
+def departager(prix):
+    """{actif: prix du milieu de Kraken, OKX et Binance} pour les actifs où les deux premiers diffèrent de plus de 1 %.
+
+    Une plateforme peut se figer en plein krach : sans troisième avis, son désaccord avec l'autre bloquerait l'alerte."""
+    douteux = [a for a in BINANCE if a in prix and a not in DE_SECOURS and PRIX_OKX.get(a)
+               and abs(prix[a] / PRIX_OKX[a] - 1) * 100 > alertes.ECART_CONFIRMATION]
+    if not douteux:
+        return {}
+    try:
+        noms = urllib.parse.quote(json.dumps([a + "USDT" for a in douteux], separators=(",", ":")))
+        lus = get_json(f"https://data-api.binance.vision/api/v3/ticker/price?symbols={noms}", timeout=10)
+        usdt = prix.get("USDT") or 1.0
+        out = {x["symbol"][:-4]: sorted((prix[x["symbol"][:-4]], PRIX_OKX[x["symbol"][:-4]], float(x["price"]) * usdt))[1]
+               for x in lus if float(x["price"]) > 0}
+        print("Kraken et OKX en désaccord, départagés par Binance :", " ".join(sorted(out)), flush=True)
+        return out
+    except Exception as e:
+        print("Kraken et OKX en désaccord, Binance en panne :", e, flush=True)
+        return {}
 
 
 def clotures_veille():
@@ -194,25 +241,49 @@ def clotures_veille():
     return out
 
 
-def ntfy(message, priorite="high", titre="Argent - Prix crypto"):
-    jeton, canal = os.environ.get("NTFY_TOKEN"), os.environ.get("NTFY_TOPIC")
+def poster(message, priorite, titre="Argent - Prix crypto"):
+    """Un envoi vers le téléphone ; une erreur si ntfy le refuse."""
+    req = urllib.request.Request(
+        f"https://ntfy.sh/{os.environ['NTFY_TOPIC']}", data=message.encode(), method="POST",
+        headers={"Authorization": f"Bearer {os.environ['NTFY_TOKEN']}", "Title": titre, "Priority": priorite})
+    urllib.request.urlopen(req, timeout=15).read()
+
+
+def ntfy(message, priorite="high", palier=None):
+    """Prévient le téléphone : trois essais tout de suite, puis un à chaque minute (renvoyer).
+
+    `palier` : le texte d'un palier est privé, il n'est jamais écrit dans le dépôt en attendant l'envoi."""
     print("Alerte envoyée (texte non affiché : le journal est public).", flush=True)
-    if not jeton or not canal:
+    if not os.environ.get("NTFY_TOKEN") or not os.environ.get("NTFY_TOPIC"):
         print("(ntfy non configuré)", flush=True)
         return
-    req = urllib.request.Request(
-        f"https://ntfy.sh/{canal}", data=message.encode(), method="POST",
-        headers={"Authorization": f"Bearer {jeton}", "Title": titre, "Priority": priorite})
     erreur = None
-    for _ in range(3):
+    for i in range(1 if A_RENVOYER else 3):        # déjà en panne : un seul essai, la file fera le reste
+        if i:
+            time.sleep(5)
         try:
-            urllib.request.urlopen(req, timeout=15).read()
+            poster(message, priorite)
             return
         except Exception as e:
             erreur = e
             print("ntfy en échec :", e, flush=True)
-            time.sleep(5)
-    signaler_ntfy(f"Envoi ntfy en échec après 3 essais ({erreur}). Message non reçu sur le téléphone.")
+    A_RENVOYER.append({"t": time.time(), "texte": message, "priorite": priorite, "palier": palier})
+    signaler_ntfy(f"envoi refusé ({erreur}). Le message n'est pas sur le téléphone : il sera retenté à chaque minute.")
+
+
+def renvoyer():
+    """Retente, en une seule notification, tout ce que ntfy a refusé."""
+    A_RENVOYER[:] = [m for m in A_RENVOYER if time.time() - m["t"] < RENVOI_MAX_S]
+    if not A_RENVOYER:
+        return
+    textes = [f"(En retard, ntfy était en panne. Prévu à {datetime.fromtimestamp(m['t'], alertes.PARIS):%H h %M}.) {m['texte']}"
+              for m in A_RENVOYER]
+    try:
+        poster("\n".join(textes), max((m["priorite"] for m in A_RENVOYER), key=PRIORITES.index))
+        print(f"ntfy de retour : {len(textes)} message(s) en retard envoyé(s).", flush=True)
+        A_RENVOYER.clear()
+    except Exception as e:
+        print("ntfy toujours en échec :", e, flush=True)
 
 
 DERNIER_SIGNAL_NTFY = 0
@@ -280,10 +351,14 @@ def reveiller(texte):
 
 def sauver_relais(etat, arme, vigie):
     """Mémoire transmise au tour suivant, pour ne pas repartir à zéro toutes les 5 h 40.
-    Les prix récents n'y sont pas : ils sont relus dans l'archive à la minute."""
+    Les prix récents n'y sont pas : ils sont relus dans l'archive à la minute.
+    Un palier dont le message attend encore est réarmé (il repartira au tour suivant) : son texte est privé."""
     try:
+        en_attente = {m["palier"] for m in A_RENVOYER}
         with open(F_RELAIS, "w") as f:
-            json.dump({"t": time.time(), "arme": arme, "vu": etat.get("vu", {}), "vigie": vigie.etat(),
+            json.dump({"t": time.time(), "arme": {k: v or k in en_attente for k, v in arme.items()},
+                       "a_renvoyer": [m for m in A_RENVOYER if not m["palier"]], "muettes": etat.get("muettes", {}),
+                       "vu": etat.get("vu", {}), "vigie": vigie.etat(),
                        "jour": etat["jour"], "clotures": etat["clotures"],
                        "signale_b": sorted(etat["signale_b"]), "heure": etat["heure"]}, f)
     except Exception as e:
@@ -316,7 +391,8 @@ def reprendre_relais(etat, arme):
     if recent:
         arme.update({k: v for k, v in r.get("arme", {}).items() if k in arme})
         etat.update(vu=r.get("vu", {}), jour=r.get("jour"), clotures=r.get("clotures", {}), heure=r.get("heure"),
-                    signale_b=set(r.get("signale_b", [])))
+                    signale_b=set(r.get("signale_b", [])), muettes=r.get("muettes", {}))
+        A_RENVOYER[:] = r.get("a_renvoyer", [])
     vigie = alertes.Vigie(r.get("vigie") if recent else None, lire_json(F_CONTEXTE))
     limite, n = time.time() - 50 * 3600, 0
     for jours in (3, 2, 1, 0):
@@ -330,20 +406,40 @@ def reprendre_relais(etat, arme):
     return vigie
 
 
+def git(*ordre):
+    """Code de sortie d'une commande git. Un réseau bloqué est coupé au bout de 30 s, la commande au bout de GIT_MAX_S."""
+    try:
+        return subprocess.run(["git", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30", *ordre],
+                              cwd=ICI, timeout=GIT_MAX_S).returncode
+    except subprocess.TimeoutExpired:
+        verrou = os.path.join(ICI, ".git", "index.lock")       # laissé par la commande coupée, il bloquerait les suivantes
+        if os.path.exists(verrou):
+            os.remove(verrou)
+        if ordre[0] == "pull":       # coupé au milieu : revenir sur la branche, sinon l'enregistrement suivant serait perdu
+            subprocess.run(["git", "rebase", "--abort"], cwd=ICI, timeout=GIT_MAX_S)
+        raise
+
+
 def pousser(message):
     if not EN_SERVICE:
         return
     try:
-        subprocess.run(["git", "add", "donnees"], cwd=ICI, check=True)
-        if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ICI).returncode == 0:
+        if git("add", "donnees"):
+            raise RuntimeError("git add refusé")
+        if git("diff", "--cached", "--quiet") == 0:
             return
-        subprocess.run(["git", "commit", "-q", "-m", message], cwd=ICI, check=True)
+        if git("commit", "-q", "-m", message):
+            raise RuntimeError("git commit refusé")
+        debut = time.time()
         for _ in range(3):
-            if subprocess.run(["git", "pull", "-q", "--rebase"], cwd=ICI).returncode != 0:
-                subprocess.run(["git", "rebase", "--abort"], cwd=ICI)
-            if subprocess.run(["git", "push", "-q"], cwd=ICI).returncode == 0:
+            if git("pull", "-q", "--rebase"):
+                git("rebase", "--abort")
+            if git("push", "-q") == 0:
                 return
+            if time.time() - debut > 60:       # dépôt injoignable : l'heure suivante enverra tout, les alertes passent avant
+                break
             time.sleep(10)
+        print("Enregistrement remis au prochain passage.", flush=True)
     except Exception as e:
         print("git en échec :", e, flush=True)
 
@@ -396,14 +492,21 @@ def main():
     une_fois = bool(os.environ.get("UNE_FOIS"))
     # première minute pas encore relevée (le tour précédent a pu écrire la minute en cours)
     minute = time.time() // INTERVALLE_S * INTERVALLE_S + (0 if une_fois else INTERVALLE_S)
+    erreurs = 0
 
     while minute < fin and not ARRET.is_set():
         if ARRET.wait(max(0, minute + DECALAGE_S - time.time())):
             break
         try:
             tour(minute, paliers, arme, vigie, etat)
+            erreurs = 0
         except Exception as e:
-            print("Erreur dans un tour :", e, flush=True)
+            erreurs += 1
+            print("Erreur dans un tour :", type(e).__name__, e, flush=True)
+            if erreurs == ERREURS_MAX:
+                ntfy(f"La surveillance des prix échoue depuis {ERREURS_MAX} minutes ({type(e).__name__}). Les alertes ne "
+                     "partent peut-être plus, le fil est prévenu.")
+                reveiller(f"Erreur à chaque minute dans surveiller.py : {type(e).__name__} (voir le journal du passage).")
         if une_fois:
             break
         suivante = max(minute + INTERVALLE_S, time.time() // INTERVALLE_S * INTERVALLE_S)
@@ -412,9 +515,34 @@ def main():
         minute = suivante
     if ARRET.is_set():
         print("Arrêt demandé : enregistrement avant de quitter.", flush=True)
+    renvoyer()
     sauver_relais(etat, arme, vigie)
     pousser("Mémoire pour le tour suivant")
     return 0
+
+
+def archiver(horodatage, prix):
+    """Archive à la minute (14/12/2026) : plus hauts et plus bas exacts, prix à la minute pour la comptabilité.
+    Enregistrée avec le relevé horaire (pas de poussée en plus). Une erreur ici ne doit pas empêcher les alertes."""
+    try:
+        for dossier, actifs, lus in ((D_MINUTES, ACTIFS, prix), (D_OKX, ACTIFS_OKX, PRIX_OKX)):
+            if lus:
+                os.makedirs(dossier, exist_ok=True)
+                ajouter_ligne(os.path.join(dossier, horodatage[:10] + ".csv"), ["horodatage_utc"] + actifs,
+                              [horodatage] + [fmt(lus[a]) if a in lus else "" for a in actifs])
+    except Exception as e:
+        print("Archive en échec :", type(e).__name__, e, flush=True)
+
+
+def compter_muettes(etat):
+    """Une source qui ne répond plus depuis une heure (paire renommée, adresse fermée) : l'autre fait le travail, mais le
+    fil doit le savoir."""
+    muettes = etat.setdefault("muettes", {})
+    for source in ("Kraken", "OKX", "Jupiter"):
+        muettes[source] = muettes.get(source, 0) + 1 if source in MUETTES else 0
+        if muettes[source] == MUETTE_MIN:
+            reveiller(f"{source} ne répond plus, au moins pour un actif, depuis {MUETTE_MIN} minutes : la surveillance "
+                      "continue avec les autres sources (voir le journal).")
 
 
 def tour(t, paliers, arme, vigie, etat):
@@ -423,16 +551,7 @@ def tour(t, paliers, arme, vigie, etat):
     quand = datetime.fromtimestamp(t, timezone.utc)
     horodatage, jour = quand.strftime("%Y-%m-%d %H:%M"), quand.strftime("%Y-%m-%d")
 
-    # Archive à la minute (ajoutée le 14/12/2026) : plus hauts et plus bas exacts, prix à la minute pour
-    # la comptabilité. Écrite avant tout le reste, enregistrée avec le relevé horaire (pas de poussée en plus).
-    if prix:
-        os.makedirs(D_MINUTES, exist_ok=True)
-        ajouter_ligne(os.path.join(D_MINUTES, jour + ".csv"), ["horodatage_utc"] + ACTIFS,
-                      [horodatage] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
-        if PRIX_OKX:
-            os.makedirs(D_OKX, exist_ok=True)
-            ajouter_ligne(os.path.join(D_OKX, jour + ".csv"), ["horodatage_utc"] + ACTIFS_OKX,
-                          [horodatage] + [fmt(PRIX_OKX[a]) if a in PRIX_OKX else "" for a in ACTIFS_OKX])
+    archiver(horodatage, prix)      # avant tout le reste
 
     # Panne des sources
     if len(prix) < len(ACTIFS) // 2:
@@ -445,6 +564,7 @@ def tour(t, paliers, arme, vigie, etat):
         if etat["aveugle"]:
             ntfy("Les sources de prix répondent de nouveau.", priorite="default")
         etat["echecs"], etat["aveugle"] = 0, False
+    compter_muettes(etat)
 
     # Paliers
     for p in paliers:
@@ -460,7 +580,7 @@ def tour(t, paliers, arme, vigie, etat):
             arme[p["id"]] = False
             texte = p.get("texte", "")
             ntfy(f"PALIER {p['id']} : {a} = {fmt(v)} $ ({sens} {fmt(seuil)} $). {texte}",
-                 priorite=p.get("priorite", "urgent"))
+                 priorite=p.get("priorite", "urgent"), palier=p["id"])
             noter_alerte("palier", a, fmt(v), p["id"])
             pousser(f"Alerte palier {p['id']}")
         elif not touche and not arme[p["id"]]:
@@ -478,7 +598,7 @@ def tour(t, paliers, arme, vigie, etat):
             pousser(f"Info trading B {a}")
 
     # Mouvements anormaux (alertes.py) : une seule notification et un seul réveil par minute
-    nouvelles = vigie.examiner(t, prix, PRIX_OKX, DE_SECOURS)
+    nouvelles = vigie.examiner(t, prix, PRIX_OKX, DE_SECOURS, departager(prix))
     if nouvelles:
         texte, priorite = alertes.message(nouvelles)
         if texte:
@@ -489,6 +609,7 @@ def tour(t, paliers, arme, vigie, etat):
         if a_signaler:
             reveiller("Nouvelle alerte : " + ", ".join(a_signaler) + " (voir donnees/alertes.csv)")
         pousser("Alerte " + ", ".join(f"{a.genre} {a.actif}" for a in nouvelles))
+    renvoyer()
 
     # Collectes de marché (carnets Hyperliquid, fortes baisses Kraken) : jamais bloquantes
     suivi = ""
@@ -504,6 +625,7 @@ def tour(t, paliers, arme, vigie, etat):
         ajouter_ligne(F_PRIX, ["horodatage_utc"] + ACTIFS,
                       [heure] + [fmt(prix[a]) if a in prix else "" for a in ACTIFS])
         rattrapage.tout(ACTIFS, KRAKEN, OKX)
+        sauver_relais(etat, arme, vigie)       # si la machine est perdue, le tour suivant repart d'ici
         pousser(f"Prix {heure}")
         if empreinte_code() != CODE:           # l'enregistrement vient de ramener une nouvelle version du script
             print("Nouvelle version du script : place au tour suivant.", flush=True)

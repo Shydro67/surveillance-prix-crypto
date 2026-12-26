@@ -1,6 +1,6 @@
 """Moteur d'alertes (22/12/2026), séparé du relevé pour pouvoir être rejoué sur le passé.
 
-`Vigie.examiner(t, prix, prix_okx, de_secours)` reçoit les prix d'une minute et rend la liste des alertes :
+`Vigie.examiner(t, prix, prix_okx, de_secours, departages)` reçoit les prix d'une minute et rend la liste des alertes :
 
 | genre        | quand                                                                          | téléphone |
 | ------------ | ------------------------------------------------------------------------------ | --------- |
@@ -11,7 +11,8 @@
 | ecart_sources| Kraken et OKX en désaccord de plus de 1,5 %                                     | non       |
 
 Règles communes :
-- deux relevés de suite avant toute alerte, et accord de la deuxième source à 1 % près ;
+- deux relevés de suite avant toute alerte, et accord de la deuxième source à 1 % près ; si elles se contredisent,
+  le prix du milieu avec une troisième source (`departages`) : une plateforme figée en plein krach ne bloque rien ;
 - pas deux fois la même alerte en moins d'une heure (volatilité) ; un niveau de chute ne sonne qu'une fois,
   puis se réarme quand la moitié de la baisse est effacée ;
 - le téléphone ne sonne que pour une baisse de BTC ou BNB (les deux repères du marché suivis ici), pour un niveau
@@ -125,12 +126,14 @@ class Vigie:
         return {"vus": sorted(map(list, self.vus)), "derniere": {"|".join(k): v for k, v in self.derniere.items()},
                 "declenches": sorted(map(list, self.declenches)), "vague": self.vague}
 
-    def charger(self, t, prix, prix_okx=None, de_secours=()):
+    def charger(self, t, prix, prix_okx=None, de_secours=(), departages=None):
         """Alimente l'historique sans chercher d'alerte. Un prix que la deuxième source contredit (plus de 1 %
         d'écart) n'entre pas dans l'historique : il fausserait le plus haut de 48 h."""
         for a, p in prix.items():
             serie = self.series.setdefault(a, Serie())
-            if self._deux_sources(a, p, prix_okx or {}, de_secours):
+            if departages and a in departages:
+                serie.ajouter(t, departages[a])
+            elif self._deux_sources(a, p, prix_okx or {}, de_secours):
                 serie.ajouter(t, p)
 
     @staticmethod
@@ -182,9 +185,10 @@ class Vigie:
 
     # --- examen d'une minute -----------------------------------------------------------------------------
 
-    def examiner(self, t, prix, prix_okx=None, de_secours=()):
-        prix_okx = prix_okx or {}
-        self.charger(t, prix, prix_okx, de_secours)
+    def examiner(self, t, prix, prix_okx=None, de_secours=(), departages=None):
+        """`departages` : {actif: prix du milieu de trois sources}, quand les deux premières se contredisent."""
+        prix_okx, departages = prix_okx or {}, departages or {}
+        self.charger(t, prix, prix_okx, de_secours, departages)
         candidates, vus = [], set()
 
         def confirme(cle):
@@ -192,9 +196,10 @@ class Vigie:
             return cle in self.vus
 
         def deux_sources(a, v):
-            return self._deux_sources(a, v, prix_okx, de_secours)
+            return a in departages or self._deux_sources(a, v, prix_okx, de_secours)
 
-        for a, v in prix.items():
+        for a, lu in prix.items():
+            v = departages.get(a, lu)
             if a in STABLES:
                 ecart = (v - 1) * 100
                 if abs(ecart) >= ECART_STABLE and confirme(("decrochage", a)) \
@@ -223,12 +228,12 @@ class Vigie:
                         "baisse" if baisse else "hausse", telephone=baisse,
                         urgence=baisse and niveau > NIVEAUX_48H[a][0], niveau=niveau))
             if a in prix_okx and a not in de_secours and prix_okx[a]:
-                ecart = (v / prix_okx[a] - 1) * 100
+                ecart = (lu / prix_okx[a] - 1) * 100
                 if abs(ecart) >= ECART_SOURCES and confirme(("ecart_sources", a)) \
                         and t - self.derniere.get(("ecart_sources", a), 0) >= PAUSE_ECART_S:
                     self.derniere[("ecart_sources", a)] = t
-                    candidates.append(Alerte("ecart_sources", a, v,
-                                             f"{a} : Kraken {fmt(v)} $ et OKX {fmt(prix_okx[a])} $ ({fr(ecart, signe=True)} %)",
+                    candidates.append(Alerte("ecart_sources", a, lu,
+                                             f"{a} : Kraken {fmt(lu)} $ et OKX {fmt(prix_okx[a])} $ ({fr(ecart, signe=True)} %)",
                                              telephone=False))
         self.vus = vus
 
