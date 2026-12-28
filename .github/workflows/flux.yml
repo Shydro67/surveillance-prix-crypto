@@ -2,9 +2,7 @@ name: Flux de marché
 
 # Relevé continu de données publiques impossibles à retrouver après coup (flux/collecter.py), dans la branche donnees-flux.
 on:
-  schedule:
-    - cron: "41 */2 * * *"   # filet de sécurité : relance si la chaîne s'est arrêtée
-  workflow_dispatch:
+  workflow_dispatch:         # le filet de sécurité est dans relance.yml : ici, il attendait derrière le tour en marche puis était annulé
   push:
     branches: [main]
     paths: ["flux/**", ".github/workflows/flux.yml"]
@@ -37,4 +35,9 @@ jobs:
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run flux.yml -R "$GITHUB_REPOSITORY" --ref main
+        run: |
+          # un tour déjà en attente prendra la suite : en lancer un second le ferait annuler, et GitHub enverrait un mail pour rien
+          attente=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/flux.yml/runs?per_page=20" \
+            --jq "[.workflow_runs[] | select(.status != \"completed\" and .id != $GITHUB_RUN_ID)] | length" || echo 0)
+          if [ "$attente" -gt 0 ]; then echo "Un tour attend déjà."; exit 0; fi
+          gh workflow run flux.yml -R "$GITHUB_REPOSITORY" --ref main
