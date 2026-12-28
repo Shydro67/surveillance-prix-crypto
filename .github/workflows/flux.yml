@@ -2,7 +2,7 @@ name: Flux de marché
 
 # Relevé continu de données publiques impossibles à retrouver après coup (flux/collecter.py), dans la branche donnees-flux.
 on:
-  workflow_dispatch:         # le filet de sécurité est dans relance.yml : ici, il attendait derrière le tour en marche puis était annulé
+  workflow_dispatch:         # chaque tour garde le suivant en réserve (.github/secours.sh) ; dernier filet dans relance.yml
   push:
     branches: [main]
     paths: ["flux/**", ".github/workflows/flux.yml"]
@@ -24,6 +24,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # quinze minutes d'attente : un programme qui échoue dès son départ ne se relance pas en boucle
+      - name: Garder un tour en réserve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: nohup bash .github/secours.sh flux.yml 900 > "$RUNNER_TEMP/secours.txt" 2>&1 &
       - name: Relever pendant environ 5 h 40
         env:
           CREER: "1"   # crée la branche au tout premier tour
@@ -36,8 +41,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # un tour déjà en attente prendra la suite : en lancer un second le ferait annuler, et GitHub enverrait un mail pour rien
-          attente=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/flux.yml/runs?per_page=20" \
-            --jq "[.workflow_runs[] | select(.status != \"completed\" and .id != $GITHUB_RUN_ID)] | length" || echo 0)
-          if [ "$attente" -gt 0 ]; then echo "Un tour attend déjà."; exit 0; fi
-          gh workflow run flux.yml -R "$GITHUB_REPOSITORY" --ref main
+          cat "$RUNNER_TEMP/secours.txt" || true
+          bash .github/secours.sh flux.yml
