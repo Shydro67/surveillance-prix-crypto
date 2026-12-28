@@ -1,7 +1,7 @@
 name: Surveillance des prix
 
 on:
-  workflow_dispatch:       # le filet de sécurité est dans relance.yml : ici, il attendait derrière le tour en marche puis était annulé
+  workflow_dispatch:       # chaque tour garde le suivant en réserve (.github/secours.sh) ; dernier filet dans relance.yml
   push:
     branches: [main]
     paths: ["*.py", "contexte_alertes.json", ".github/workflows/surveiller.yml"]   # pas les autres : ils relançaient la surveillance
@@ -25,6 +25,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # quinze minutes d'attente : un programme qui échoue dès son départ ne se relance pas en boucle
+      - name: Garder un tour en réserve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: nohup bash .github/secours.sh surveiller.yml 900 > "$RUNNER_TEMP/secours.txt" 2>&1 &
       - name: Relever les prix toutes les minutes (environ 5 h 40)
         env:
           NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
@@ -44,11 +49,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # un tour déjà en attente prendra la suite : en lancer un second le ferait annuler, et GitHub enverrait un mail pour rien
-          attente=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/surveiller.yml/runs?per_page=20" \
-            --jq "[.workflow_runs[] | select(.status != \"completed\" and .id != $GITHUB_RUN_ID)] | length" || echo 0)
-          if [ "$attente" -gt 0 ]; then echo "Un tour attend déjà."; exit 0; fi
-          curl -s -X POST -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/surveiller.yml/dispatches" \
-            -d '{"ref":"${{ github.ref_name }}"}'
+          cat "$RUNNER_TEMP/secours.txt" || true
+          bash .github/secours.sh surveiller.yml

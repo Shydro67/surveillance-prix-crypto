@@ -4,6 +4,8 @@ name: Relance de la surveillance
 # prix et, depuis le 26/12/2026, le relevé continu du marché (flux.yml), dont dépendent les essais sans argent.
 # Le 25/12/2026, il a fallu attendre le filet horaire de surveiller.yml (déplacé ici depuis), que GitHub ne déclenche en réalité que quatre fois
 # par jour environ : 50 minutes de plus sans surveillance. Ce passage ne touche ni aux scripts ni aux alertes.
+# Depuis le 28/12/2026, chaque tour garde déjà le suivant en réserve (.github/secours.sh). L'événement ci-dessous ne vient pas quand le
+# tour fini avait été lancé par le jeton de GitHub (constaté le 28/12) : ce passage n'est plus qu'un dernier filet, quelques fois par jour.
 on:
   workflow_run:
     workflows: ["Surveillance des prix", "Flux de marché"]
