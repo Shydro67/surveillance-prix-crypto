@@ -1,9 +1,7 @@
 name: Surveillance des prix
 
 on:
-  schedule:
-    - cron: "17 * * * *"   # filet de sécurité : relance si la chaîne s'est arrêtée
-  workflow_dispatch:
+  workflow_dispatch:       # le filet de sécurité est dans relance.yml : ici, il attendait derrière le tour en marche puis était annulé
   push:
     branches: [main]
     paths: ["*.py", "contexte_alertes.json", ".github/workflows/surveiller.yml"]   # pas les autres : ils relançaient la surveillance
@@ -46,6 +44,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # un tour déjà en attente prendra la suite : en lancer un second le ferait annuler, et GitHub enverrait un mail pour rien
+          attente=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/surveiller.yml/runs?per_page=20" \
+            --jq "[.workflow_runs[] | select(.status != \"completed\" and .id != $GITHUB_RUN_ID)] | length" || echo 0)
+          if [ "$attente" -gt 0 ]; then echo "Un tour attend déjà."; exit 0; fi
           curl -s -X POST -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/surveiller.yml/dispatches" \

@@ -2,7 +2,7 @@ name: Relance de la surveillance
 
 # Un tour qui s'arrête sans passer le relais (machine perdue par GitHub, erreur) est remplacé aussitôt : la surveillance des
 # prix et, depuis le 26/12/2026, le relevé continu du marché (flux.yml), dont dépendent les essais sans argent.
-# Le 25/12/2026, il a fallu attendre le filet horaire de surveiller.yml, que GitHub ne déclenche en réalité que quatre fois
+# Le 25/12/2026, il a fallu attendre le filet horaire de surveiller.yml (déplacé ici depuis), que GitHub ne déclenche en réalité que quatre fois
 # par jour environ : 50 minutes de plus sans surveillance. Ce passage ne touche ni aux scripts ni aux alertes.
 on:
   workflow_run:
@@ -10,6 +10,8 @@ on:
     types: [completed]
   schedule:
     - cron: "7,22,37,52 * * * *"     # filet de plus, au cas où l'événement ci-dessus manquerait
+    - cron: "17 * * * *"             # les deux filets de surveiller.yml et de flux.yml, déplacés ici le 28/12/2026 : là-bas, GitHub les
+    - cron: "41 */2 * * *"           # mettait en file derrière le tour en marche, puis les annulait, avec un mail « Run cancelled » à chaque fois
   workflow_dispatch:
     inputs:
       passage:
