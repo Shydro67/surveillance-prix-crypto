@@ -1,22 +1,16 @@
 {
- "derniere_minute": "2026-12-29 17:50",
+ "derniere_minute": "2026-12-29 18:00",
  "minutes_24h": 1440,
  "actions_24h": 1440,
- "base_octets": 16281600,
+ "base_octets": 16297984,
  "envois_en_attente": 0,
  "derniers_envois": [
   "2026-12-23 07:06 telephone : confié à GitHub (ntfy répond 429 42908)",
   "2026-12-23 07:06 telephone : confié à GitHub (ntfy répond 429 42908)"
  ],
  "en_service": false,
- "dernier_enregistrement": "2026-12-29 17:00 Prix 2026-12-29 17:00 (4 fichiers)",
+ "dernier_enregistrement": "2026-12-29 17:50 Alerte volatilite HYPE (4 fichiers)",
  "soucis": [
-  "2026-12-29 17:10 OKX : www.okx.com répond 429",
-  "2026-12-29 17:12 OKX : www.okx.com répond 429",
-  "2026-12-29 17:13 OKX : www.okx.com répond 429",
-  "2026-12-29 17:14 OKX : www.okx.com répond 429",
-  "2026-12-29 17:15 OKX : www.okx.com répond 429",
-  "2026-12-29 17:16 OKX : www.okx.com répond 429",
   "2026-12-29 17:19 OKX : www.okx.com répond 429",
   "2026-12-29 17:20 OKX : www.okx.com répond 429",
   "2026-12-29 17:22 OKX : www.okx.com répond 429",
@@ -40,6 +34,12 @@
   "2026-12-29 17:49 OKX : www.okx.com répond 429",
   "2026-12-29 17:50 OKX : www.okx.com répond 429",
   "2026-12-29 17:50 Non envoyé (essai), telephone : HYPE −4,4 % en 15 min (67.89 -> 64.88 $).",
-  "2026-12-29 17:50 Non envoyé (essai), fil : Nouvelle alerte : volatilite HYPE (voir donnees/alertes.csv)"
+  "2026-12-29 17:50 Non envoyé (essai), fil : Nouvelle alerte : volatilite HYPE (voir donnees/alertes.csv)",
+  "2026-12-29 17:52 OKX : www.okx.com répond 429",
+  "2026-12-29 17:53 OKX : www.okx.com répond 429",
+  "2026-12-29 17:55 OKX : www.okx.com répond 429",
+  "2026-12-29 17:56 OKX : www.okx.com répond 429",
+  "2026-12-29 17:57 OKX : www.okx.com répond 429",
+  "2026-12-29 17:59 OKX : www.okx.com répond 429"
  ]
 }
