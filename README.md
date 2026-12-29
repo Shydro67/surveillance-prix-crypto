@@ -117,3 +117,8 @@ publics des tours « up or down » de sept cryptos. Lecture seule, sans clé. Le
 
 `carnets_jetons/enregistrer.py`, lancé par `.github/workflows/carnets_jetons.yml`, note en direct les trois premiers prix de chaque côté et
 chaque échange de 56 actions et fonds en jetons chez Kraken. Lecture seule, sans clé. Fichiers joints aux passages, 60 jours.
+
+## Carnets de XO Market (relevé temporaire, 29/12/2026 au 11/01/2027 au plus tard)
+
+`carnets_xo/enregistrer.py`, lancé à la main par `.github/workflows/carnets_xo.yml`, note en direct le carnet d'ordres public et les échanges
+du jeu « BTC 5min Pulse » de XO Market, avec le prix public du bitcoin. Lecture seule, sans clé ni ordre. Fichiers joints aux passages, 60 jours.

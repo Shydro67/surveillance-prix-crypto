@@ -1,0 +1,52 @@
+name: Carnets XO Market
+
+# Relevé temporaire, 29/12/2026 au 11/01/2027 au plus tard (fin du programme de primes de XO) : données publiques, sans clé ni ordre.
+# Lancé à la main ; chaque passage lance le suivant. Le résultat est rangé dans les fichiers joints aux passages (« artifacts »), jamais dans le dépôt.
+on:
+  workflow_dispatch:
+    inputs:
+      restants:
+        description: "Passages encore à faire, celui-ci compris (16 au plus)"
+        default: "1"
+      secondes:
+        description: "Durée d'un passage, en secondes (20700 au plus)"
+        default: "20700"
+
+concurrency:
+  group: carnets-xo
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  enregistrer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet websockets==17.4
+      - env:
+          SECONDES: ${{ inputs.secondes }}
+        run: python carnets_xo/enregistrer.py "$SECONDES" xo.jsonl.gz
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xo-${{ github.run_id }}
+          path: xo.jsonl.gz
+          retention-days: 60
+      - name: Passage suivant
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESTANTS: ${{ inputs.restants }}
+          SECONDES: ${{ inputs.secondes }}
+        run: |
+          n=$((RESTANTS - 1))
+          if [ "$n" -ge 1 ] && [ "$n" -le 15 ] && [ "$(date -u +%Y%m%d)" -lt 20270112 ]; then
+            gh workflow run carnets_xo.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f restants="$n" -f secondes="$SECONDES"
+          fi
