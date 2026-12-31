@@ -22,3 +22,4 @@ fait_le_utc,fichier,premier_trou_utc,dernier_trou_utc,lignes_ajoutees,source
 2026-12-25 17:49,okx,2026-12-25 17:47,2026-12-25 17:47,1,OKX bougies 1 min (ouverture)
 2026-12-25 18:00,minutes,2026-12-25 17:48,2026-12-25 17:48,1,Kraken bougies 1 min (ouverture) ; JLP bougies Jupiter
 2026-12-25 18:00,okx,2026-12-25 17:48,2026-12-25 17:48,1,OKX bougies 1 min (ouverture)
+2026-12-31 11:00,minutes (JLP),2026-12-31 10:08,2026-12-31 10:14,2,Jupiter bougies 1 min (dernier échange avant la minute)
