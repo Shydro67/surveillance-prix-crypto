@@ -57,6 +57,15 @@ class Flux(unittest.TestCase):
             x = c.carnet_pile("gate_comptant")[0]
         self.assertEqual((x["g"], x["p"], x["achat"], x["vente"]), ("carnet_pile", "gate_comptant", 99400, 100600))
         self.assertEqual((x["d_achat"], x["d_vente"]), ([99400] + [893700] * 3, [201200] + [906300] * 3))               # 1 % au prix près, le reste par tranches
+        plus = {"bids": [["99400", "3"], ["98400", "1"]], "asks": [["100600", "2"], ["101600", "2"]]}                # avec les ordres réservés aux particuliers
+        with mock.patch.object(c, "lire", lambda url: loin if "interval=100" in url else plus if "/spot/rpi_order_book?" in url else pres):
+            x = c.carnet_pile("gate_comptant_entier")[0]
+        self.assertEqual((x["p"], x["d_achat"][0], x["d_vente"][0]), ("gate_comptant_entier", 298200, 201200))
+        contrat = {"bids": [{"p": "99400", "s": 10000}], "asks": [{"p": "100600", "s": 10000}]}
+        vus = []
+        with mock.patch.object(c, "lire", lambda url: vus.append(url) or contrat):
+            self.assertEqual([c.carnet_pile(p)[0]["p"] for p in ("gate_contrat", "gate_contrat_entier")], ["gate_contrat", "gate_contrat_entier"])
+        self.assertEqual([u.split("usdt/")[1].split("?")[0] for u in vus], ["order_book", "rpi_order_book"])
         okx = {"data": [{"bids": [["99400", "100"], ["98800", "100"], ["98700", "9"]], "asks": [["100600", "200"], ["101200", "200"], ["101400", "9"]]}]}
         with mock.patch.object(c, "lire", lambda url: okx):
             x = c.carnet_pile("okx_contrat")[0]
