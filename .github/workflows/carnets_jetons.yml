@@ -1,10 +1,8 @@
 name: Carnets des actions en jetons
 
-# Relevé temporaire d'une semaine de bourse (28 au 31/12/2026) : données publiques, sans clé ni ordre. Le résultat est rangé
-# dans les fichiers joints aux passages (« artifacts »), jamais dans le dépôt.
+# Relevé d'une semaine de bourse, terminé (28 au 31/12/2026). Ne repart plus qu'à la main. Données publiques, sans clé ni ordre.
+# Le résultat est rangé dans les fichiers joints aux passages (« artifacts »), jamais dans le dépôt.
 on:
-  schedule:
-    - cron: "40 0 28 12 *"   # lundi 28/12/2026, juste avant l'ouverture de 1 h UTC ; à retirer ensuite
   workflow_dispatch:
     inputs:
       restants:
