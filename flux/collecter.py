@@ -8,7 +8,7 @@ Une ligne JSON par relevé, dans DOSSIER/AAAA-MM-JJ/HH.jsonl.gz (heure UTC). `t`
 | --- | --- | --- |
 | carnet | 1 min | BTC, ETH, SOL sur 8 places : meilleurs prix, dollars à l'achat et à la vente à 0,1 / 0,5 / 1 / 2 % du milieu |
 | carnet_large | 5 min | BTC et ETH sur 13 places : meilleurs prix, dollars à l'achat et à la vente à 1 / 2 / 3 / 5 % du milieu, une minute avant chaque multiple de 5 |
-| carnet_pile | 1 h | BTC sur 3 places dans les secondes qui suivent l'heure pile : meilleurs prix, dollars à l'achat et à la vente à 1 / 2 / 3 / 5 % du milieu (contrat et comptant de Gate) ou 0,75 / 1 / 1,25 / 1,5 % (contrat d'OKX, qui ne montre pas plus loin). Depuis le 26/12/2026 |
+| carnet_pile | 1 h | BTC sur 3 places (Gate : deux carnets, voir plus bas) dans les secondes qui suivent l'heure pile : meilleurs prix, dollars à l'achat et à la vente à 1 / 2 / 3 / 5 % du milieu (contrat et comptant de Gate) ou 0,75 / 1 / 1,25 / 1,5 % (contrat d'OKX, qui ne montre pas plus loin). Depuis le 26/12/2026 |
 | contrats | 5 min | Hyperliquid : prix, financement, encours, prime des 40 contrats les plus échangés |
 | liquidations | 1 min | OKX : positions forcées de BTC, ETH, SOL, chacune une seule fois |
 | options | 15 min | Deribit : volatilité attendue selon le prix d'exercice et l'échéance, encours et volumes vente / achat |
@@ -38,6 +38,9 @@ officiel).
 
 parole : une ligne de `x` = [numéro de l'ordre (celui de `etales`), part, nombre]. `part` = dollars exécutés / dollars annoncés par les ordres
 étalés que ce compte a déjà terminés, `nombre` = combien il y en a. null : pas de passé connu. Le compte lui-même n'est pas noté.
+
+carnet_pile, `p` finissant par « _entier » (depuis le 02/01/2027) : le carnet de Gate avec les ordres réservés aux particuliers (RPI). Le carnet
+ordinaire, celui que lisent les programmes, ne les montre pas ; les archives publiques de Gate au comptant les contiennent.
 
 cow : une ligne de `x` = [heure du bloc de l'annonce en ms, sigle du jeton, sens (1 achat, -1 vente), taille en dollars, durée prévue en
 minutes, numéro, rapport]. `rapport` compare le prix limite de l'ordre au prix du même sigle chez Binance, sinon Hyperliquid, sinon Gate
@@ -163,9 +166,9 @@ def _jetons_par_contrat(cotes, valeur):
     return tuple([(x[0], float(x[1]) * valeur) for x in c] for c in cotes)
 
 
-def _gate_contrat(a):
+def _gate_contrat(a, carnet="order_book"):
     # 300 niveaux de 10 dollars (1 pour l'ETH) : au moins 6 % de chaque côté
-    d = lire(f"https://api.gateio.ws/api/v4/futures/usdt/order_book?contract={a}_USDT&interval={10 if a == 'BTC' else 1}&limit=300")
+    d = lire(f"https://api.gateio.ws/api/v4/futures/usdt/{carnet}?contract={a}_USDT&interval={10 if a == 'BTC' else 1}&limit=300")
     return _jetons_par_contrat([[(x["p"], x["s"]) for x in d[c]] for c in ("bids", "asks")], {"BTC": 0.0001, "ETH": 0.01}[a])
 
 
@@ -224,18 +227,24 @@ def carnet_large(place, actif):
     return [dict(g="carnet_large", p=place, a=actif, **profondeur(achats, ventes, LARGES))]
 
 
-PILES = {"gate_contrat": LARGES, "gate_comptant": LARGES, "okx_contrat": (0.0075, 0.01, 0.0125, 0.015)}
+# « _entier » : le même carnet avec les ordres que Gate réserve aux particuliers (RPI), absents du carnet ordinaire lu par les programmes : environ 3 millions
+# de dollars de chaque côté à moins de 1 % du prix au comptant, 25 au contrat (02/01/2027). Les archives de Gate, elles, les contiennent au comptant.
+PILES = {"gate_contrat": LARGES, "gate_comptant": LARGES, "okx_contrat": (0.0075, 0.01, 0.0125, 0.015),
+         "gate_contrat_entier": LARGES, "gate_comptant_entier": LARGES}
 
 
 def carnet_pile(place):
     """Le carnet du BTC juste après l'heure pile : ce qu'un ordre passé à la minute suivante aurait vraiment su."""
-    if place != "gate_comptant":
-        x = profondeur(*PLACES_LARGES[place]("BTC"), PILES[place])
-    else:                                      # 1 000 prix un par un (environ 2 %), puis des tranches de 100 dollars pour voir plus loin
+    carnet = "rpi_order_book" if place.endswith("_entier") else "order_book"
+    if place.startswith("gate_contrat"):
+        x = profondeur(*_gate_contrat("BTC", carnet), PILES[place])
+    elif place.startswith("gate_comptant"):    # 1 000 prix un par un (environ 2 %), puis des tranches de 100 dollars pour voir plus loin
         x, loin = (profondeur(_paires(d["bids"]), _paires(d["asks"]), LARGES) for d in (
-            lire(f"https://api.gateio.ws/api/v4/spot/order_book?currency_pair=BTC_USDT&limit={n}&interval={pas}") for n, pas in ((1000, 0), (100, 100))))
+            lire(f"https://api.gateio.ws/api/v4/spot/{carnet}?currency_pair=BTC_USDT&limit={n}&interval={pas}") for n, pas in ((1000, 0), (100, 100))))
         for c in ("d_achat", "d_vente"):
             x[c] = [b if a is None else a for a, b in zip(x[c], loin[c])]
+    else:
+        x = profondeur(*PLACES_LARGES[place]("BTC"), PILES[place])
     return [dict(g="carnet_pile", p=place, a="BTC", **x)]
 
 
